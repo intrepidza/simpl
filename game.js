@@ -67,6 +67,7 @@ const MAX_ENEMIES = 100;
 const ENEMY_SPAWN_INTERVAL = 2; // seconds between spawns
 let spawnTimer = ENEMY_SPAWN_INTERVAL;
 const ENEMY_SIZE = 28;
+const ENEMY_CONTACT_DAMAGE = 1;
 const ENEMY_SPEED = 80;
 const ENEMY_PROJECTILE_SPEED = 300;
 const AIM_ERROR = 0.5; // max aim error in radians (~29 degrees each side)
@@ -191,6 +192,20 @@ function handleCollisions() {
       spawnHitBlocks();
       if (hp <= 0) gameOver = true;
       break;
+    }
+  }
+
+  // Touching a red enemy deals ENEMY_CONTACT_DAMAGE (the enemy stays; invulnerability
+  // frames stop it from hitting every frame)
+  if (invuln <= 0) {
+    for (const e of enemies) {
+      if (overlaps(e.x, e.y, ENEMY_SIZE, player.x, player.y, player.size)) {
+        hp -= ENEMY_CONTACT_DAMAGE;
+        invuln = INVULN_TIME;
+        spawnHitBlocks();
+        if (hp <= 0) gameOver = true;
+        break;
+      }
     }
   }
 
