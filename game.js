@@ -9,6 +9,10 @@ window.addEventListener('keydown', e => {
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   if (e.code === 'Space' && !e.repeat) startJump();
   if (e.code === 'KeyR' && gameOver) restart();
+  if (e.code === 'Enter' && !started) {
+    if (showLogo) showLogo = false; // logo -> how to play
+    else started = true;            // how to play -> game
+  }
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 
@@ -30,7 +34,7 @@ const JUMP_MARKER_LIFETIME = 0.5; // seconds the block left behind stays
 const jumpMarkers = [];
 
 function startJump() {
-  if (player.jump || gameOver) return;
+  if (player.jump || gameOver || !started) return;
   jumpMarkers.push({ x: player.x, y: player.y, age: 0 });
   player.jump = { dx: player.facing.x, dy: player.facing.y, remaining: JUMP_DISTANCE };
 }
@@ -95,6 +99,8 @@ let hp = MAX_HP;
 let score = 0;
 let invuln = 0;
 let gameOver = false;
+let showLogo = true;  // logo screen comes first, then the how-to-play screen
+let started = false;  // stays false until Enter is pressed on the how-to-play screen
 
 function restart() {
   hp = MAX_HP;
@@ -294,7 +300,7 @@ function moveProjectiles(list, dt) {
 }
 
 function update(dt) {
-  if (gameOver) return;
+  if (gameOver || !started) return;
   invuln = Math.max(0, invuln - dt);
   jumpedThisFrame = !!player.jump; // still counts on the dash's final frame
 
@@ -503,6 +509,110 @@ function draw() {
     ctx.font = '20px sans-serif';
     ctx.fillText(`Score: ${score} — press R to restart`, canvas.width / 2, canvas.height / 2 + 30);
   }
+
+  if (!started) {
+    if (showLogo) drawLogo();
+    else drawIntro();
+  }
+}
+
+// --- Logo screen ---
+// 5-wide pixel font: 8 rows (2 for ascenders, 5 x-height, 1 for descenders)
+const LOGO_GLYPHS = {
+  s: ['.....', '.....', '.####', '#....', '.###.', '....#', '####.', '.....'],
+  i: ['..#..', '.....', '.##..', '..#..', '..#..', '..#..', '.###.', '.....'],
+  m: ['.....', '.....', '##.#.', '#.#.#', '#.#.#', '#.#.#', '#.#.#', '.....'],
+  p: ['.....', '.....', '####.', '#...#', '#...#', '#...#', '####.', '#....'],
+  l: ['.##..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.', '.....'],
+};
+const LOGO_COLORS = ['#3b82f6', '#f2c14e', '#dc2626', '#f97316', '#86efac'];
+
+function drawLogo() {
+  ctx.fillStyle = '#0b0b10';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const word = 'simpl';
+  const cell = 14;
+  const letterW = 5 * cell, gap = cell;
+  const totalW = word.length * letterW + (word.length - 1) * gap;
+  const x0 = Math.round((canvas.width - totalW) / 2);
+  const y0 = 170;
+
+  // Two passes: blocky drop shadow first, then the coloured letters
+  for (const pass of ['shadow', 'color']) {
+    for (let li = 0; li < word.length; li++) {
+      const glyph = LOGO_GLYPHS[word[li]];
+      const ox = x0 + li * (letterW + gap);
+      ctx.fillStyle = pass === 'shadow' ? 'rgba(255,255,255,0.12)' : LOGO_COLORS[li % LOGO_COLORS.length];
+      const off = pass === 'shadow' ? cell / 2 : 0;
+      for (let r = 0; r < glyph.length; r++) {
+        for (let c = 0; c < glyph[r].length; c++) {
+          if (glyph[r][c] === '#') ctx.fillRect(ox + c * cell + off, y0 + r * cell + off, cell, cell);
+        }
+      }
+    }
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#888';
+  ctx.font = '16px monospace';
+  ctx.fillText('a tiny top-down block shooter', canvas.width / 2, y0 + 8 * cell + 50);
+
+  // Blinking prompt
+  if (Math.floor(performance.now() / 500) % 2 === 0) {
+    ctx.fillStyle = '#f2c14e';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText('Press Enter', canvas.width / 2, canvas.height - 70);
+  }
+}
+
+// --- Intro screen ---
+function drawIntro() {
+  ctx.fillStyle = 'rgba(0,0,0,0.88)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText('How to play', canvas.width / 2, 55);
+
+  ctx.font = '16px sans-serif';
+  ctx.fillStyle = '#ccc';
+  ctx.fillText('Move: WASD   ·   Shoot: arrow keys   ·   Jump: Space   ·   Sprint: Shift (no shooting)',
+    canvas.width / 2, 100);
+
+  const sections = [
+    { color: '#dc2626', title: 'Red blocks — kill them!',
+      lines: ['They keep spawning, shooting at you and sprinting.',
+              'Shoot them down or they will accumulate and overwhelm you.'] },
+    { color: '#f97316', title: 'Orange blocks — jump through them!',
+      lines: ['Touching one costs 2 HP. Jump (Space) into it to destroy it safely.',
+              'If you leave the newest one alone, the next one spawns sooner.'] },
+    { color: '#86efac', title: 'Green blocks — health',
+      lines: ['They spawn over time and restore 2 HP when you touch them.',
+              'Your HP can never go above 5.'] },
+  ];
+
+  let y = 165;
+  for (const s of sections) {
+    ctx.fillStyle = s.color;
+    ctx.fillRect(110, y - 12, 24, 24);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(s.title, 155, y);
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#ccc';
+    s.lines.forEach((line, i) => ctx.fillText(line, 155, y + 30 + i * 22));
+    y += 125;
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f2c14e';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('Press Enter to start', canvas.width / 2, canvas.height - 35);
 }
 
 // --- Loop ---
