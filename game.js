@@ -78,15 +78,16 @@ const HEALTH_SIZE = 20;
 const HEALTH_SPAWN_INTERVAL = 10; // seconds
 const HEALTH_AMOUNT = 2;
 const ORANGE_SIZE = 56;            // double the red enemies' 28px
-const ORANGE_SPAWN_INTERVAL = 8;   // seconds
+const ORANGE_SPAWN_INTERVAL = 5;   // seconds
+const ORANGE_FIRST_SPAWN = 4;      // seconds until the first block appears
 const ORANGE_DAMAGE = 2;
 const MAX_ORANGE = 10;
 const orangeBlocks = [];
 let jumpedThisFrame = false;
-const ORANGE_SPEEDUP = 2;          // seconds shaved off per uncleared block
-const ORANGE_MIN_INTERVAL = 1;     // never spawn faster than this
-let orangeInterval = ORANGE_SPAWN_INTERVAL;
-let orangeTimer = ORANGE_SPAWN_INTERVAL;
+const ORANGE_SPEEDUP = 2;          // seconds sooner the next spawn comes if the last block is uncleared
+const ORANGE_JUMP_REWARD = 1;      // seconds cut from the spawn timer when you jump into one
+let lastOrange = null; // the most recently spawned orange block
+let orangeTimer = ORANGE_FIRST_SPAWN;
 const healthPickups = [];
 let healthTimer = HEALTH_SPAWN_INTERVAL;
 const INVULN_TIME = 0.8; // seconds of invulnerability after being hit
@@ -106,16 +107,37 @@ function restart() {
   projectiles.length = 0;
   trail.length = 0;
   jumpMarkers.length = 0;
+  hitBlocks.length = 0;
   enemyTrail.length = 0;
   enemyProjectiles.length = 0;
   spawnTimer = ENEMY_SPAWN_INTERVAL;
   healthTimer = HEALTH_SPAWN_INTERVAL;
   healthPickups.length = 0;
   orangeBlocks.length = 0;
-  orangeInterval = ORANGE_SPAWN_INTERVAL;
-  orangeTimer = ORANGE_SPAWN_INTERVAL;
+  lastOrange = null;
+  orangeTimer = ORANGE_FIRST_SPAWN;
   enemies.length = 0;
   enemies.push(makeEnemy());
+}
+
+// Pink blocks scattered around the player when hit (decorative, temporary)
+const HIT_BLOCK_COUNT = 8;
+const HIT_BLOCK_SPREAD = 50;    // max distance from the player, in pixels
+const HIT_BLOCK_LIFETIME = 1;   // seconds before they vanish
+const hitBlocks = [];
+
+function spawnHitBlocks(color = '#f472b6') {
+  for (let i = 0; i < HIT_BLOCK_COUNT; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = player.size / 2 + Math.random() * HIT_BLOCK_SPREAD;
+    hitBlocks.push({
+      x: player.x + Math.cos(angle) * dist,
+      y: player.y + Math.sin(angle) * dist,
+      size: 8 + Math.random() * 10,
+      color,
+      age: 0,
+    });
+  }
 }
 
 function overlaps(ax, ay, asize, bx, by, bsize) {
@@ -144,6 +166,7 @@ function handleCollisions() {
     if (overlaps(h.x, h.y, HEALTH_SIZE, player.x, player.y, player.size)) {
       healthPickups.splice(i, 1);
       hp = Math.min(MAX_HP, hp + HEALTH_AMOUNT);
+      spawnHitBlocks('#86efac');
     }
   }
 
@@ -154,10 +177,12 @@ function handleCollisions() {
     if (!overlaps(o.x, o.y, ORANGE_SIZE, player.x, player.y, player.size)) continue;
     if (jumpedThisFrame) {
       orangeBlocks.splice(i, 1);
+      orangeTimer = Math.max(0, orangeTimer - ORANGE_JUMP_REWARD); // next spawn comes sooner
     } else if (invuln <= 0) {
       orangeBlocks.splice(i, 1);
       hp -= ORANGE_DAMAGE;
       invuln = INVULN_TIME;
+      spawnHitBlocks();
       if (hp <= 0) gameOver = true;
       break;
     }
@@ -171,6 +196,7 @@ function handleCollisions() {
         enemyProjectiles.splice(i, 1);
         hp--;
         invuln = INVULN_TIME;
+        spawnHitBlocks();
         if (hp <= 0) gameOver = true;
         break;
       }
@@ -314,6 +340,11 @@ function update(dt) {
   player.x = Math.min(canvas.width - half, Math.max(half, player.x + dx * speed * dt + jx));
   player.y = Math.min(canvas.height - half, Math.max(half, player.y + dy * speed * dt + jy));
 
+  for (let i = hitBlocks.length - 1; i >= 0; i--) {
+    hitBlocks[i].age += dt;
+    if (hitBlocks[i].age >= HIT_BLOCK_LIFETIME) hitBlocks.splice(i, 1);
+  }
+
   for (let i = jumpMarkers.length - 1; i >= 0; i--) {
     jumpMarkers[i].age += dt;
     if (jumpMarkers[i].age >= JUMP_MARKER_LIFETIME) jumpMarkers.splice(i, 1);
@@ -349,19 +380,18 @@ function update(dt) {
   // Spawn an orange block at a random spot (at least 150px from the player)
   orangeTimer -= dt;
   if (orangeTimer <= 0) {
-    // If the previous orange block is still there, the next one comes 2s sooner
-    // (down to a minimum); once the field is clear the interval resets
-    orangeInterval = orangeBlocks.length > 0
-      ? Math.max(ORANGE_MIN_INTERVAL, orangeInterval - ORANGE_SPEEDUP)
-      : ORANGE_SPAWN_INTERVAL;
-    orangeTimer = orangeInterval;
+    // Only the most recently spawned block matters: if it's still on the field,
+    // the next spawn comes ORANGE_SPEEDUP seconds sooner (not cumulative)
+    const uncleared = lastOrange && orangeBlocks.includes(lastOrange);
+    orangeTimer = uncleared ? ORANGE_SPAWN_INTERVAL - ORANGE_SPEEDUP : ORANGE_SPAWN_INTERVAL;
     if (orangeBlocks.length < MAX_ORANGE) {
       let x, y;
       do {
         x = ORANGE_SIZE / 2 + Math.random() * (canvas.width - ORANGE_SIZE);
         y = ORANGE_SIZE / 2 + Math.random() * (canvas.height - ORANGE_SIZE);
       } while (Math.hypot(x - player.x, y - player.y) < 150);
-      orangeBlocks.push({ x, y });
+      lastOrange = { x, y };
+      orangeBlocks.push(lastOrange);
     }
   }
 
@@ -417,6 +447,14 @@ function draw() {
   for (const m of jumpMarkers) {
     ctx.fillRect(m.x - player.size / 2, m.y - player.size / 2, player.size, player.size);
   }
+
+  // Pink blocks scattered by a hit, fading out
+  for (const b of hitBlocks) {
+    ctx.fillStyle = b.color;
+    ctx.globalAlpha = 1 - b.age / HIT_BLOCK_LIFETIME;
+    ctx.fillRect(b.x - b.size / 2, b.y - b.size / 2, b.size, b.size);
+  }
+  ctx.globalAlpha = 1;
 
   // Blink while invulnerable after a hit
   if (invuln <= 0 || Math.floor(invuln * 12) % 2 === 0) {
