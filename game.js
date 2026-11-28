@@ -1,0 +1,479 @@
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const TILE = 40;
+
+// --- Input ---
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  if (e.code === 'Space' && !e.repeat) startJump();
+  if (e.code === 'KeyR' && gameOver) restart();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// --- Entities ---
+const player = {
+  x: canvas.width / 2,
+  y: canvas.height / 2,
+  size: 28,
+  speed: 220, // pixels per second
+  color: '#3b82f6',
+  facing: { x: 0, y: 1 }, // last movement direction (starts facing down)
+  jump: null,             // active jump: { dx, dy, remaining }
+};
+
+const JUMP_DISTANCE = player.size * 2; // two block widths
+const JUMP_DURATION = 0.12;            // seconds
+
+const JUMP_MARKER_LIFETIME = 0.5; // seconds the block left behind stays
+const jumpMarkers = [];
+
+function startJump() {
+  if (player.jump || gameOver) return;
+  jumpMarkers.push({ x: player.x, y: player.y, age: 0 });
+  player.jump = { dx: player.facing.x, dy: player.facing.y, remaining: JUMP_DISTANCE };
+}
+
+// --- Sprint trail ---
+const TRAIL_LIFETIME = 0.35;  // seconds for a ghost block to fade out
+const TRAIL_INTERVAL = 0.03;  // seconds between ghost blocks
+const trail = [];
+let trailTimer = 0;
+
+// --- Projectiles ---
+const projectiles = [];
+const PROJECTILE_SIZE = 10;
+const PROJECTILE_SPEED = 500; // pixels per second
+
+const SHOOT_COOLDOWN = 0.25; // seconds between shots while an arrow key is held
+let shootTimer = 0;
+
+function shoot(dirX, dirY) {
+  projectiles.push({
+    x: player.x,
+    y: player.y,
+    vx: dirX * PROJECTILE_SPEED,
+    vy: dirY * PROJECTILE_SPEED,
+  });
+}
+
+// --- Enemies ---
+const MAX_ENEMIES = 100;
+const ENEMY_SPAWN_INTERVAL = 2; // seconds between spawns
+let spawnTimer = ENEMY_SPAWN_INTERVAL;
+const ENEMY_SIZE = 28;
+const ENEMY_SPEED = 80;
+const ENEMY_PROJECTILE_SPEED = 300;
+const AIM_ERROR = 0.5; // max aim error in radians (~29 degrees each side)
+const ENEMY_SPRINT_PERIOD = 3;     // seconds between sprint starts
+const ENEMY_SPRINT_DURATION = 1;   // seconds each sprint lasts
+const ENEMY_SPRINT_MULT = 2;       // +100% speed while sprinting
+const enemyTrail = [];
+const enemyProjectiles = [];
+
+// --- Game state ---
+const MAX_HP = 5;
+const HEALTH_SIZE = 20;
+const HEALTH_SPAWN_INTERVAL = 10; // seconds
+const HEALTH_AMOUNT = 2;
+const ORANGE_SIZE = 56;            // double the red enemies' 28px
+const ORANGE_SPAWN_INTERVAL = 8;   // seconds
+const ORANGE_DAMAGE = 2;
+const MAX_ORANGE = 10;
+const orangeBlocks = [];
+let jumpedThisFrame = false;
+const ORANGE_SPEEDUP = 2;          // seconds shaved off per uncleared block
+const ORANGE_MIN_INTERVAL = 1;     // never spawn faster than this
+let orangeInterval = ORANGE_SPAWN_INTERVAL;
+let orangeTimer = ORANGE_SPAWN_INTERVAL;
+const healthPickups = [];
+let healthTimer = HEALTH_SPAWN_INTERVAL;
+const INVULN_TIME = 0.8; // seconds of invulnerability after being hit
+let hp = MAX_HP;
+let score = 0;
+let invuln = 0;
+let gameOver = false;
+
+function restart() {
+  hp = MAX_HP;
+  score = 0;
+  invuln = 0;
+  gameOver = false;
+  player.x = canvas.width / 2;
+  player.y = canvas.height / 2;
+  player.jump = null;
+  projectiles.length = 0;
+  trail.length = 0;
+  jumpMarkers.length = 0;
+  enemyTrail.length = 0;
+  enemyProjectiles.length = 0;
+  spawnTimer = ENEMY_SPAWN_INTERVAL;
+  healthTimer = HEALTH_SPAWN_INTERVAL;
+  healthPickups.length = 0;
+  orangeBlocks.length = 0;
+  orangeInterval = ORANGE_SPAWN_INTERVAL;
+  orangeTimer = ORANGE_SPAWN_INTERVAL;
+  enemies.length = 0;
+  enemies.push(makeEnemy());
+}
+
+function overlaps(ax, ay, asize, bx, by, bsize) {
+  const d = (asize + bsize) / 2;
+  return Math.abs(ax - bx) < d && Math.abs(ay - by) < d;
+}
+
+function handleCollisions() {
+  // Player shots destroy enemies
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (overlaps(p.x, p.y, PROJECTILE_SIZE, e.x, e.y, ENEMY_SIZE)) {
+        projectiles.splice(i, 1);
+        enemies.splice(j, 1);
+        score++;
+        break;
+      }
+    }
+  }
+
+  // Health pickups heal the player (capped at MAX_HP)
+  for (let i = healthPickups.length - 1; i >= 0; i--) {
+    const h = healthPickups[i];
+    if (overlaps(h.x, h.y, HEALTH_SIZE, player.x, player.y, player.size)) {
+      healthPickups.splice(i, 1);
+      hp = Math.min(MAX_HP, hp + HEALTH_AMOUNT);
+    }
+  }
+
+  // Orange blocks: jumping into one destroys it harmlessly; otherwise it deals
+  // damage on contact (unless invulnerable) and then disappears
+  for (let i = orangeBlocks.length - 1; i >= 0; i--) {
+    const o = orangeBlocks[i];
+    if (!overlaps(o.x, o.y, ORANGE_SIZE, player.x, player.y, player.size)) continue;
+    if (jumpedThisFrame) {
+      orangeBlocks.splice(i, 1);
+    } else if (invuln <= 0) {
+      orangeBlocks.splice(i, 1);
+      hp -= ORANGE_DAMAGE;
+      invuln = INVULN_TIME;
+      if (hp <= 0) gameOver = true;
+      break;
+    }
+  }
+
+  // Enemy shots damage the player (brief invulnerability after a hit)
+  if (invuln <= 0) {
+    for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+      const p = enemyProjectiles[i];
+      if (overlaps(p.x, p.y, PROJECTILE_SIZE, player.x, player.y, player.size)) {
+        enemyProjectiles.splice(i, 1);
+        hp--;
+        invuln = INVULN_TIME;
+        if (hp <= 0) gameOver = true;
+        break;
+      }
+    }
+  }
+}
+
+function randomDirection() {
+  const angle = Math.random() * Math.PI * 2;
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+function makeEnemy() {
+  const half = ENEMY_SIZE / 2;
+  let x, y;
+  // Spawn at least 200px away from the player
+  do {
+    x = half + Math.random() * (canvas.width - ENEMY_SIZE);
+    y = half + Math.random() * (canvas.height - ENEMY_SIZE);
+  } while (Math.hypot(x - player.x, y - player.y) < 200);
+  return {
+    x, y,
+    dir: randomDirection(),
+    sprintClock: Math.random() * ENEMY_SPRINT_PERIOD, // staggered so they don't all sprint together
+    trailTimer: 0,
+    turnTimer: 1 + Math.random() * 2,   // seconds until next direction change
+    shootTimer: 1 + Math.random() * 2,  // seconds until next shot
+  };
+}
+
+const enemies = [makeEnemy()];
+
+function updateEnemies(dt) {
+  const half = ENEMY_SIZE / 2;
+  for (const e of enemies) {
+    e.turnTimer -= dt;
+    if (e.turnTimer <= 0) {
+      e.dir = randomDirection();
+      e.turnTimer = 1 + Math.random() * 2;
+    }
+
+    // Sprint for ENEMY_SPRINT_DURATION seconds out of every ENEMY_SPRINT_PERIOD
+    e.sprintClock += dt;
+    const sprinting = e.sprintClock % ENEMY_SPRINT_PERIOD < ENEMY_SPRINT_DURATION;
+    e.sprinting = sprinting;
+
+    const speed = ENEMY_SPEED * (sprinting ? ENEMY_SPRINT_MULT : 1);
+    e.x += e.dir.x * speed * dt;
+    e.y += e.dir.y * speed * dt;
+
+    // Fading ghost blocks while sprinting
+    e.trailTimer -= dt;
+    if (sprinting && e.trailTimer <= 0) {
+      enemyTrail.push({ x: e.x, y: e.y, age: 0 });
+      e.trailTimer = TRAIL_INTERVAL;
+    }
+
+    // Bounce off the canvas edges
+    if (e.x < half || e.x > canvas.width - half) {
+      e.dir.x *= -1;
+      e.x = Math.min(canvas.width - half, Math.max(half, e.x));
+    }
+    if (e.y < half || e.y > canvas.height - half) {
+      e.dir.y *= -1;
+      e.y = Math.min(canvas.height - half, Math.max(half, e.y));
+    }
+
+    // Aim at the player, but with a random error so shots often miss
+    e.shootTimer -= dt;
+    // (enemies can't shoot while sprinting, like the player)
+    if (e.shootTimer <= 0 && !sprinting) {
+      const angle = Math.atan2(player.y - e.y, player.x - e.x) + (Math.random() * 2 - 1) * AIM_ERROR;
+      enemyProjectiles.push({
+        x: e.x,
+        y: e.y,
+        vx: Math.cos(angle) * ENEMY_PROJECTILE_SPEED,
+        vy: Math.sin(angle) * ENEMY_PROJECTILE_SPEED,
+      });
+      e.shootTimer = 1.5 + Math.random() * 2;
+    }
+  }
+}
+
+// --- Update ---
+function moveProjectiles(list, dt) {
+  const r = PROJECTILE_SIZE / 2;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const p = list[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.x < -r || p.x > canvas.width + r || p.y < -r || p.y > canvas.height + r) {
+      list.splice(i, 1);
+    }
+  }
+}
+
+function update(dt) {
+  if (gameOver) return;
+  invuln = Math.max(0, invuln - dt);
+  jumpedThisFrame = !!player.jump; // still counts on the dash's final frame
+
+  let dx = 0, dy = 0;
+  if (keys.KeyA) dx -= 1;
+  if (keys.KeyD) dx += 1;
+  if (keys.KeyW) dy -= 1;
+  if (keys.KeyS) dy += 1;
+
+  // Arrow keys shoot in their direction (hold to keep firing)
+  let sx = 0, sy = 0;
+  if (keys.ArrowLeft) sx -= 1;
+  if (keys.ArrowRight) sx += 1;
+  if (keys.ArrowUp) sy -= 1;
+  if (keys.ArrowDown) sy += 1;
+  shootTimer = Math.max(0, shootTimer - dt);
+  const sprinting = keys.ShiftLeft || keys.ShiftRight;
+  if ((sx || sy) && shootTimer <= 0 && !sprinting) {
+    const len = Math.hypot(sx, sy);
+    shoot(sx / len, sy / len);
+    shootTimer = SHOOT_COOLDOWN;
+  }
+
+  // Normalize so diagonal movement isn't faster
+  if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
+
+  if (dx || dy) player.facing = { x: dx, y: dy };
+
+  // Jump: quick burst forward in the facing direction
+  let jx = 0, jy = 0;
+  if (player.jump) {
+    const step = Math.min(player.jump.remaining, (JUMP_DISTANCE / JUMP_DURATION) * dt);
+    jx = player.jump.dx * step;
+    jy = player.jump.dy * step;
+    player.jump.remaining -= step;
+    if (player.jump.remaining <= 0) player.jump = null;
+  }
+
+  // Holding Shift gives a 50% speed boost (but disables shooting, see above)
+  const speed = player.speed * (sprinting ? 1.5 : 1);
+
+  const half = player.size / 2;
+  player.x = Math.min(canvas.width - half, Math.max(half, player.x + dx * speed * dt + jx));
+  player.y = Math.min(canvas.height - half, Math.max(half, player.y + dy * speed * dt + jy));
+
+  for (let i = jumpMarkers.length - 1; i >= 0; i--) {
+    jumpMarkers[i].age += dt;
+    if (jumpMarkers[i].age >= JUMP_MARKER_LIFETIME) jumpMarkers.splice(i, 1);
+  }
+
+  // Sprint trail: drop a ghost block while sprinting and moving, fade old ones
+  trailTimer -= dt;
+  if (sprinting && (dx || dy) && trailTimer <= 0) {
+    trail.push({ x: player.x, y: player.y, age: 0 });
+    trailTimer = TRAIL_INTERVAL;
+  }
+  for (let i = trail.length - 1; i >= 0; i--) {
+    trail[i].age += dt;
+    if (trail[i].age >= TRAIL_LIFETIME) trail.splice(i, 1);
+  }
+
+  // Move projectiles and remove those that leave the canvas
+  moveProjectiles(projectiles, dt);
+  updateEnemies(dt);
+  for (let i = enemyTrail.length - 1; i >= 0; i--) {
+    enemyTrail[i].age += dt;
+    if (enemyTrail[i].age >= TRAIL_LIFETIME) enemyTrail.splice(i, 1);
+  }
+  moveProjectiles(enemyProjectiles, dt);
+
+  // Spawn a new enemy every ENEMY_SPAWN_INTERVAL seconds, up to MAX_ENEMIES alive
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnTimer = ENEMY_SPAWN_INTERVAL;
+    if (enemies.length < MAX_ENEMIES) enemies.push(makeEnemy());
+  }
+
+  // Spawn an orange block at a random spot (at least 150px from the player)
+  orangeTimer -= dt;
+  if (orangeTimer <= 0) {
+    // If the previous orange block is still there, the next one comes 2s sooner
+    // (down to a minimum); once the field is clear the interval resets
+    orangeInterval = orangeBlocks.length > 0
+      ? Math.max(ORANGE_MIN_INTERVAL, orangeInterval - ORANGE_SPEEDUP)
+      : ORANGE_SPAWN_INTERVAL;
+    orangeTimer = orangeInterval;
+    if (orangeBlocks.length < MAX_ORANGE) {
+      let x, y;
+      do {
+        x = ORANGE_SIZE / 2 + Math.random() * (canvas.width - ORANGE_SIZE);
+        y = ORANGE_SIZE / 2 + Math.random() * (canvas.height - ORANGE_SIZE);
+      } while (Math.hypot(x - player.x, y - player.y) < 150);
+      orangeBlocks.push({ x, y });
+    }
+  }
+
+  // Spawn a health pickup at a random spot every HEALTH_SPAWN_INTERVAL seconds
+  healthTimer -= dt;
+  if (healthTimer <= 0) {
+    healthTimer = HEALTH_SPAWN_INTERVAL;
+    const margin = HEALTH_SIZE / 2;
+    healthPickups.push({
+      x: margin + Math.random() * (canvas.width - HEALTH_SIZE),
+      y: margin + Math.random() * (canvas.height - HEALTH_SIZE),
+    });
+  }
+
+  handleCollisions();
+}
+
+// --- Draw ---
+function drawGrid() {
+  ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= canvas.width; x += TILE) {
+    ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y <= canvas.height; y += TILE) {
+    ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(canvas.width, y + 0.5); ctx.stroke();
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawGrid();
+  ctx.fillStyle = '#f97316';
+  for (const o of orangeBlocks) {
+    ctx.fillRect(o.x - ORANGE_SIZE / 2, o.y - ORANGE_SIZE / 2, ORANGE_SIZE, ORANGE_SIZE);
+  }
+
+  ctx.fillStyle = '#86efac';
+  for (const h of healthPickups) {
+    ctx.fillRect(h.x - HEALTH_SIZE / 2, h.y - HEALTH_SIZE / 2, HEALTH_SIZE, HEALTH_SIZE);
+  }
+
+  // Fading ghost blocks behind the player
+  ctx.fillStyle = '#f2c14e';
+  for (const t of trail) {
+    ctx.globalAlpha = 0.5 * (1 - t.age / TRAIL_LIFETIME);
+    ctx.fillRect(t.x - player.size / 2, t.y - player.size / 2, player.size, player.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // Block left behind where the player jumped from
+  ctx.fillStyle = player.color;
+  for (const m of jumpMarkers) {
+    ctx.fillRect(m.x - player.size / 2, m.y - player.size / 2, player.size, player.size);
+  }
+
+  // Blink while invulnerable after a hit
+  if (invuln <= 0 || Math.floor(invuln * 12) % 2 === 0) {
+    // Light blue while jumping / holding Space, yellow while sprinting
+    ctx.fillStyle = (player.jump || keys.Space) ? '#93c5fd'
+      : (keys.ShiftLeft || keys.ShiftRight) ? '#f2c14e'
+      : player.color;
+    ctx.fillRect(player.x - player.size / 2, player.y - player.size / 2, player.size, player.size);
+  }
+
+  ctx.fillStyle = '#93c5fd';
+  for (const p of projectiles) {
+    ctx.fillRect(p.x - PROJECTILE_SIZE / 2, p.y - PROJECTILE_SIZE / 2, PROJECTILE_SIZE, PROJECTILE_SIZE);
+  }
+
+  ctx.fillStyle = '#dc2626';
+  for (const t of enemyTrail) {
+    ctx.globalAlpha = 0.5 * (1 - t.age / TRAIL_LIFETIME);
+    ctx.fillRect(t.x - ENEMY_SIZE / 2, t.y - ENEMY_SIZE / 2, ENEMY_SIZE, ENEMY_SIZE);
+  }
+  ctx.globalAlpha = 1;
+  for (const e of enemies) {
+    ctx.fillRect(e.x - ENEMY_SIZE / 2, e.y - ENEMY_SIZE / 2, ENEMY_SIZE, ENEMY_SIZE);
+  }
+
+  ctx.fillStyle = '#f87171';
+  for (const p of enemyProjectiles) {
+    ctx.fillRect(p.x - PROJECTILE_SIZE / 2, p.y - PROJECTILE_SIZE / 2, PROJECTILE_SIZE, PROJECTILE_SIZE);
+  }
+
+  // HUD
+  ctx.fillStyle = '#fff';
+  ctx.font = '16px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`HP: ${hp}/${MAX_HP}   Score: ${score}`, 10, 10);
+
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '48px sans-serif';
+    ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 20);
+    ctx.font = '20px sans-serif';
+    ctx.fillText(`Score: ${score} — press R to restart`, canvas.width / 2, canvas.height / 2 + 30);
+  }
+}
+
+// --- Loop ---
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
