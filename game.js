@@ -2,16 +2,169 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const TILE = 40;
 
+// --- Sound (synthesized with the Web Audio API, no audio files needed) ---
+let audioCtx = null;
+let muted = false;
+let lastEnemyShotSound = 0;
+
+function getAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (err) { return null; }
+  }
+  // Browsers only allow audio after a user gesture; resume on the first key press
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+function tone({ freq, freqEnd = freq, duration = 0.1, type = 'square', volume = 0.12, delay = 0, at }) {
+  if (muted) return;
+  const ac = getAudio();
+  if (!ac) return;
+  const t = at !== undefined ? at : ac.currentTime + delay; // `at` = absolute audio-clock time
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(freqEnd, 1), t + duration);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+  osc.connect(gain).connect(ac.destination);
+  osc.start(t);
+  osc.stop(t + duration + 0.02);
+}
+
+const SFX = {
+  jump:        () => tone({ freq: 300, freqEnd: 800, duration: 0.12 }),
+  sprint:      () => tone({ freq: 180, freqEnd: 520, duration: 0.18, type: 'sawtooth', volume: 0.08 }),
+  enemyKill:   () => tone({ freq: 700, freqEnd: 120, duration: 0.15 }),
+  orangeBreak: () => { tone({ freq: 500, freqEnd: 90, duration: 0.2, type: 'sawtooth', volume: 0.1 });
+                       tone({ freq: 900, freqEnd: 300, duration: 0.08, delay: 0.03 }); },
+  hit:         () => tone({ freq: 160, freqEnd: 50, duration: 0.28, type: 'sawtooth', volume: 0.2 }),
+  // Player shot: bright, high "pew"
+  shoot:       () => tone({ freq: 1100, freqEnd: 500, duration: 0.07, type: 'square', volume: 0.07 }),
+  // Enemy shot: lower, rougher "buzz" (rate-limited so a crowd of enemies isn't deafening)
+  enemyShoot:  () => {
+    const now = performance.now();
+    if (now - lastEnemyShotSound < 90) return;
+    lastEnemyShotSound = now;
+    tone({ freq: 260, freqEnd: 130, duration: 0.1, type: 'sawtooth', volume: 0.05 });
+  },
+  heal:        () => { tone({ freq: 520, duration: 0.09 }); tone({ freq: 780, duration: 0.12, delay: 0.09 }); },
+};
+
+// --- Music: a looping chord progression whose tempo/intensity follows HP ---
+// Stage 0 = 5 HP (calm), 1 = 4 HP, 2 = 3 HP, 3 = 2 HP or less
+const MUSIC_BPM = [100, 122, 148, 178];
+// Am - F - C - G, one bar (8 eighth-notes) each
+const CHORDS = [
+  { bass: 110.00, notes: [220.00, 261.63, 329.63] },
+  { bass: 87.31,  notes: [174.61, 220.00, 261.63] },
+  { bass: 130.81, notes: [261.63, 329.63, 392.00] },
+  { bass: 98.00,  notes: [196.00, 246.94, 293.66] },
+];
+const ARP_PATTERN = [0, 1, 2, 1, 0, 1, 2, 1];
+let musicOn = false;
+let musicTimer = null;
+let nextNoteTime = 0;
+let musicStep = 0;
+
+function musicStage() {
+  return hp >= 5 ? 0 : hp === 4 ? 1 : hp === 3 ? 2 : 3;
+}
+
+function noiseAt(t, duration, volume) {
+  if (muted) return;
+  const ac = getAudio();
+  if (!ac) return;
+  const buffer = ac.createBuffer(1, Math.ceil(ac.sampleRate * duration), ac.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  const src = ac.createBufferSource();
+  const gain = ac.createGain();
+  src.buffer = buffer;
+  gain.gain.value = volume;
+  src.connect(gain).connect(ac.destination);
+  src.start(t);
+}
+
+function playMusicStep(step, t) {
+  const stage = musicStage();
+  const chord = CHORDS[Math.floor(step / 8) % CHORDS.length];
+  const i = step % 8;
+
+  // Arpeggio: soft triangle when calm, brighter square when tense, octave jumps at the top stage
+  const octave = stage === 3 && i % 4 === 2 ? 2 : 1;
+  tone({ freq: chord.notes[ARP_PATTERN[i]] * octave, duration: 0.14,
+         type: stage === 0 ? 'triangle' : 'square', volume: stage === 0 ? 0.05 : 0.03, at: t });
+
+  // Bass: on the beat, plus off-beats as it gets more tense
+  if (i % 4 === 0) tone({ freq: chord.bass, duration: 0.32, type: 'triangle', volume: 0.09, at: t });
+  else if (stage >= 1 && i % 2 === 0) tone({ freq: chord.bass, duration: 0.14, type: 'triangle', volume: 0.07, at: t });
+
+  // Percussion ticks from stage 2 up
+  if (stage >= 2 && i % 2 === 1) noiseAt(t, 0.04, 0.05);
+  if (stage >= 3 && i % 2 === 0) noiseAt(t, 0.04, 0.04);
+}
+
+function scheduleMusic() {
+  if (!audioCtx) return;
+  // Look slightly ahead so notes are queued on the audio clock (steady timing)
+  while (nextNoteTime < audioCtx.currentTime + 0.2) {
+    playMusicStep(musicStep, nextNoteTime);
+    nextNoteTime += 60 / MUSIC_BPM[musicStage()] / 2; // eighth-note length at the current tempo
+    musicStep = (musicStep + 1) % (CHORDS.length * 8);
+  }
+}
+
+function startMusic() {
+  if (musicOn) return;
+  const ac = getAudio();
+  if (!ac) return;
+  musicOn = true;
+  musicStep = 0;
+  nextNoteTime = ac.currentTime + 0.1;
+  musicTimer = setInterval(scheduleMusic, 25);
+}
+
+function stopMusic() {
+  musicOn = false;
+  clearInterval(musicTimer);
+}
+
+// Slow, sad descending line over a low drone
+function playDefeatMusic() {
+  const ac = getAudio();
+  if (!ac) return;
+  const t0 = ac.currentTime + 0.1;
+  const line = [[440, 0.45], [392, 0.45], [349.23, 0.45], [329.63, 0.45], [293.66, 0.6], [220, 1.6]];
+  let t = t0;
+  for (const [freq, len] of line) {
+    tone({ freq, freqEnd: freq * 0.97, duration: len, type: 'sawtooth', volume: 0.07, at: t });
+    t += len;
+  }
+  tone({ freq: 110, duration: t - t0, type: 'triangle', volume: 0.1, at: t0 });
+  tone({ freq: 82.41, duration: 1.8, type: 'triangle', volume: 0.1, at: t - 0.2 });
+}
+
 // --- Input ---
 const keys = {};
 window.addEventListener('keydown', e => {
+  // While typing a name on the game-over screen, keys are text input only (so R/M/etc. don't trigger actions)
+  if (gameOver && scoreState === 'name') {
+    e.preventDefault();
+    handleNameInput(e);
+    return;
+  }
   keys[e.code] = true;
+  getAudio(); // unlock audio on the first key press
+  if (e.code === 'KeyM' && !e.repeat) muted = !muted;
+  if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat && started && !gameOver) SFX.sprint();
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   if (e.code === 'Space' && !e.repeat) startJump();
-  if (e.code === 'KeyR' && gameOver) restart();
+  if (e.code === 'KeyR' && gameOver && scoreState === 'board') restart();
   if (e.code === 'Enter' && !started) {
     if (showLogo) showLogo = false; // logo -> how to play
-    else started = true;            // how to play -> game
+    else { started = true; startMusic(); } // how to play -> game
   }
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
@@ -36,6 +189,7 @@ const jumpMarkers = [];
 function startJump() {
   if (player.jump || gameOver || !started) return;
   jumpMarkers.push({ x: player.x, y: player.y, age: 0 });
+  SFX.jump();
   player.jump = { dx: player.facing.x, dy: player.facing.y, remaining: JUMP_DISTANCE };
 }
 
@@ -54,6 +208,7 @@ const SHOOT_COOLDOWN = 0.25; // seconds between shots while an arrow key is held
 let shootTimer = 0;
 
 function shoot(dirX, dirY) {
+  SFX.shoot();
   projectiles.push({
     x: player.x,
     y: player.y,
@@ -81,8 +236,39 @@ const enemyProjectiles = [];
 const MAX_HP = 5;
 const HEALTH_SIZE = 20;
 const HEALTH_SPAWN_INTERVAL = 10; // seconds
-const HEALTH_AMOUNT = 2;
-const ORANGE_SIZE = 56;            // double the red enemies' 28px
+const HEALTH_AMOUNT = 1;
+const ORANGE_SIZE = 56;            // full size (double the red enemies' 28px)
+const ORANGE_GROW_TIME = 5;        // seconds to grow from the player's size to full size
+
+const PURPLE_SIZE = ORANGE_SIZE * 2; // two orange blocks that touch merge into one of these
+const PURPLE_DAMAGE = 3;
+
+// Current size of an orange/purple block. Orange starts at the player's size and grows to
+// ORANGE_SIZE; purple starts at the size of the bigger block it merged from and grows to PURPLE_SIZE.
+function orangeSize(o) {
+  const grow = Math.min(1, o.age / ORANGE_GROW_TIME);
+  if (o.purple) return o.startSize + (PURPLE_SIZE - o.startSize) * grow;
+  return player.size + (ORANGE_SIZE - player.size) * grow;
+}
+
+// If two orange blocks touch, they merge into one purple block (at the older block's position)
+function mergeOrangeBlocks() {
+  for (let i = 0; i < orangeBlocks.length; i++) {
+    const a = orangeBlocks[i];
+    if (a.purple) continue;
+    for (let j = i + 1; j < orangeBlocks.length; j++) {
+      const b = orangeBlocks[j];
+      if (b.purple) continue;
+      if (overlaps(a.x, a.y, orangeSize(a), b.x, b.y, orangeSize(b))) {
+        const merged = { x: a.x, y: a.y, age: 0, purple: true, startSize: Math.max(orangeSize(a), orangeSize(b)) };
+        if (lastOrange === a || lastOrange === b) lastOrange = merged;
+        orangeBlocks[i] = merged;
+        orangeBlocks.splice(j, 1);
+        break;
+      }
+    }
+  }
+}
 const ORANGE_SPAWN_INTERVAL = 5;   // seconds
 const ORANGE_FIRST_SPAWN = 4;      // seconds until the first block appears
 const ORANGE_DAMAGE = 2;
@@ -100,10 +286,87 @@ let hp = MAX_HP;
 let score = 0;
 let invuln = 0;
 let gameOver = false;
+// --- Leaderboard (Supabase REST API, called straight from the browser) ---
+// Paste your project's URL and *anon public* key here (never the service_role key).
+const SUPABASE_URL = 'https://dlsculbrnzdonhfgcmgs.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_Wxb9pZDklMQbAqlhfaeA7w_qVxd1VDN';
+const leaderboardEnabled = !SUPABASE_URL.includes('YOUR-PROJECT') && !SUPABASE_KEY.includes('YOUR-ANON');
+const MAX_SCORE = 100000;  // sanity cap (the database enforces the same limit)
+const MAX_NAME_LENGTH = 10;
+
+let scoreState = 'board';  // after game over: 'name' (typing a name) -> 'board' (showing top 10)
+let playerName = '';
+let leaderboard = [];
+let boardStatus = 'idle';  // 'idle' | 'loading' | 'ready' | 'error' | 'disabled'
+
+function loadName() {
+  try { return localStorage.getItem('simplName') || ''; } catch (err) { return ''; }
+}
+function saveName(name) {
+  try { localStorage.setItem('simplName', name); } catch (err) { /* storage can be blocked */ }
+}
+
+function supabaseHeaders(extra) {
+  const headers = { apikey: SUPABASE_KEY };
+  // Legacy anon keys are JWTs and also go in Authorization; the newer "sb_publishable_..." keys
+  // are not JWTs and only go in the apikey header.
+  if (SUPABASE_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SUPABASE_KEY}`;
+  return Object.assign(headers, extra);
+}
+
+async function fetchLeaderboard() {
+  if (!leaderboardEnabled) { boardStatus = 'disabled'; return; }
+  boardStatus = 'loading';
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/scores?select=name,score&order=score.desc&limit=10`,
+      { headers: supabaseHeaders() });
+    if (!res.ok) throw new Error(res.status);
+    leaderboard = await res.json();
+    boardStatus = 'ready';
+  } catch (err) {
+    boardStatus = 'error';
+  }
+}
+
+async function submitScore(name, value) {
+  if (leaderboardEnabled) {
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/scores`, {
+        method: 'POST',
+        headers: supabaseHeaders({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+        body: JSON.stringify({ name, score: Math.min(value, MAX_SCORE) }),
+      });
+    } catch (err) { /* if it fails we still show the board below */ }
+  }
+  await fetchLeaderboard(); // show the board including the new score
+}
+
+// Typing a name on the game-over screen (called from the keydown handler)
+function handleNameInput(e) {
+  if (e.code === 'Enter') {
+    const name = playerName.trim();
+    if (!name) return;
+    saveName(name);
+    scoreState = 'board';
+    submitScore(name, score);
+  } else if (e.code === 'Escape') {
+    scoreState = 'board';
+    fetchLeaderboard();
+  } else if (e.code === 'Backspace') {
+    playerName = playerName.slice(0, -1);
+  } else if (e.key.length === 1 && /[A-Za-z0-9 _-]/.test(e.key) && playerName.length < MAX_NAME_LENGTH) {
+    playerName += e.key;
+  }
+}
+
 let showLogo = true;  // logo screen comes first, then the how-to-play screen
 let started = false;  // stays false until Enter is pressed on the how-to-play screen
 
 function restart() {
+  startMusic();
+  scoreState = 'board';
+  boardStatus = 'idle';
+  leaderboard = [];
   hp = MAX_HP;
   score = 0;
   invuln = 0;
@@ -162,6 +425,7 @@ function handleCollisions() {
         projectiles.splice(i, 1);
         enemies.splice(j, 1);
         score++;
+        SFX.enemyKill();
         break;
       }
     }
@@ -174,6 +438,7 @@ function handleCollisions() {
       healthPickups.splice(i, 1);
       hp = Math.min(MAX_HP, hp + HEALTH_AMOUNT);
       spawnHitBlocks('#86efac');
+      SFX.heal();
     }
   }
 
@@ -181,15 +446,17 @@ function handleCollisions() {
   // damage on contact (unless invulnerable) and then disappears
   for (let i = orangeBlocks.length - 1; i >= 0; i--) {
     const o = orangeBlocks[i];
-    if (!overlaps(o.x, o.y, ORANGE_SIZE, player.x, player.y, player.size)) continue;
+    if (!overlaps(o.x, o.y, orangeSize(o), player.x, player.y, player.size)) continue;
     if (jumpedThisFrame) {
       orangeBlocks.splice(i, 1);
       orangeTimer = Math.max(0, orangeTimer - ORANGE_JUMP_REWARD); // next spawn comes sooner
+      SFX.orangeBreak();
     } else if (invuln <= 0) {
       orangeBlocks.splice(i, 1);
-      hp -= ORANGE_DAMAGE;
+      hp -= o.purple ? PURPLE_DAMAGE : ORANGE_DAMAGE;
       invuln = INVULN_TIME;
       spawnHitBlocks();
+      SFX.hit();
       if (hp <= 0) gameOver = true;
       break;
     }
@@ -203,6 +470,7 @@ function handleCollisions() {
         hp -= ENEMY_CONTACT_DAMAGE;
         invuln = INVULN_TIME;
         spawnHitBlocks();
+        SFX.hit();
         if (hp <= 0) gameOver = true;
         break;
       }
@@ -218,6 +486,7 @@ function handleCollisions() {
         hp--;
         invuln = INVULN_TIME;
         spawnHitBlocks();
+        SFX.hit();
         if (hp <= 0) gameOver = true;
         break;
       }
@@ -290,6 +559,7 @@ function updateEnemies(dt) {
     // (enemies can't shoot while sprinting, like the player)
     if (e.shootTimer <= 0 && !sprinting) {
       const angle = Math.atan2(player.y - e.y, player.x - e.x) + (Math.random() * 2 - 1) * AIM_ERROR;
+      SFX.enemyShoot();
       enemyProjectiles.push({
         x: e.x,
         y: e.y,
@@ -398,6 +668,10 @@ function update(dt) {
     if (enemies.length < MAX_ENEMIES) enemies.push(makeEnemy());
   }
 
+  // Orange blocks grow from the player's size to full size
+  for (const o of orangeBlocks) o.age += dt;
+  mergeOrangeBlocks();
+
   // Spawn an orange block at a random spot (at least 150px from the player)
   orangeTimer -= dt;
   if (orangeTimer <= 0) {
@@ -411,7 +685,7 @@ function update(dt) {
         x = ORANGE_SIZE / 2 + Math.random() * (canvas.width - ORANGE_SIZE);
         y = ORANGE_SIZE / 2 + Math.random() * (canvas.height - ORANGE_SIZE);
       } while (Math.hypot(x - player.x, y - player.y) < 150);
-      lastOrange = { x, y };
+      lastOrange = { x, y, age: 0 };
       orangeBlocks.push(lastOrange);
     }
   }
@@ -428,6 +702,20 @@ function update(dt) {
   }
 
   handleCollisions();
+
+  // Lost: stop the game music and play the defeat tune
+  if (gameOver) {
+    stopMusic();
+    playDefeatMusic();
+    // Ask for a name if there's a leaderboard and a score worth posting, else just show the board
+    playerName = loadName();
+    if (leaderboardEnabled && score > 0) {
+      scoreState = 'name';
+    } else {
+      scoreState = 'board';
+      fetchLeaderboard();
+    }
+  }
 }
 
 // --- Draw ---
@@ -442,12 +730,27 @@ function drawGrid() {
   }
 }
 
+// Background colour by HP: green at full health, then purple, yellow, light red, black
+const HP_BACKGROUNDS = {
+  5: '#2d4a2b', // green (the original background)
+  4: '#5b3a8c', // purple
+  3: '#a89a2e', // yellow
+  2: '#d9776f', // light red
+  1: '#000000', // black
+};
+
+function backgroundForHp(value) {
+  return HP_BACKGROUNDS[Math.max(1, Math.min(MAX_HP, value))];
+}
+
 function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = backgroundForHp(hp);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   drawGrid();
-  ctx.fillStyle = '#f97316';
   for (const o of orangeBlocks) {
-    ctx.fillRect(o.x - ORANGE_SIZE / 2, o.y - ORANGE_SIZE / 2, ORANGE_SIZE, ORANGE_SIZE);
+    ctx.fillStyle = o.purple ? '#a855f7' : '#f97316';
+    const s = orangeSize(o);
+    ctx.fillRect(o.x - s / 2, o.y - s / 2, s, s);
   }
 
   ctx.fillStyle = '#86efac';
@@ -519,10 +822,7 @@ function draw() {
     ctx.fillStyle = '#fff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '48px sans-serif';
-    ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 20);
-    ctx.font = '20px sans-serif';
-    ctx.fillText(`Score: ${score} — press R to restart`, canvas.width / 2, canvas.height / 2 + 30);
+    drawGameOverScreen();
   }
 
   if (!started) {
@@ -534,10 +834,10 @@ function draw() {
 // --- Logo screen ---
 // 5-wide pixel font: 8 rows (2 for ascenders, 5 x-height, 1 for descenders)
 const LOGO_GLYPHS = {
-  s: ['.....', '.....', '.####', '#....', '.###.', '....#', '####.', '.....'],
-  i: ['..#..', '.....', '.##..', '..#..', '..#..', '..#..', '.###.', '.....'],
-  m: ['.....', '.....', '##.#.', '#.#.#', '#.#.#', '#.#.#', '#.#.#', '.....'],
-  p: ['.....', '.....', '####.', '#...#', '#...#', '#...#', '####.', '#....'],
+  b: ['#....', '#....', '####.', '#...#', '#...#', '#...#', '####.', '.....'],
+  o: ['.....', '.....', '.###.', '#...#', '#...#', '#...#', '.###.', '.....'],
+  k: ['#....', '#....', '#..#.', '#.#..', '##...', '#.#..', '#..#.', '.....'],
+  r: ['.....', '.....', '#.##.', '##..#', '#....', '#....', '#....', '.....'],
   l: ['.##..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.', '.....'],
 };
 const LOGO_COLORS = ['#3b82f6', '#f2c14e', '#dc2626', '#f97316', '#86efac'];
@@ -546,7 +846,7 @@ function drawLogo() {
   ctx.fillStyle = '#0b0b10';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const word = 'simpl';
+  const word = 'blokr';
   const cell = 14;
   const letterW = 5 * cell, gap = cell;
   const totalW = word.length * letterW + (word.length - 1) * gap;
@@ -582,6 +882,59 @@ function drawLogo() {
   }
 }
 
+// --- Game over screen: name entry, then the top-10 leaderboard ---
+function drawGameOverScreen() {
+  const cx = canvas.width / 2;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillText('Game Over', cx, 60);
+  ctx.font = '20px sans-serif';
+  ctx.fillText(`Score: ${score}`, cx, 105);
+
+  if (scoreState === 'name') {
+    ctx.fillText('Enter your name for the leaderboard:', cx, 235);
+    ctx.strokeStyle = '#f2c14e';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(cx - 130, 265, 260, 46);
+    ctx.fillStyle = '#f2c14e';
+    ctx.font = 'bold 24px monospace';
+    const cursor = Math.floor(performance.now() / 500) % 2 === 0 ? '_' : ' ';
+    ctx.fillText(playerName + cursor, cx, 289);
+    ctx.fillStyle = '#aaa';
+    ctx.font = '16px sans-serif';
+    ctx.fillText('Enter to submit  ·  Esc to skip', cx, 345);
+    return;
+  }
+
+  ctx.fillStyle = '#f2c14e';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('Top 10', cx, 150);
+
+  ctx.font = '18px monospace';
+  if (boardStatus === 'ready' && leaderboard.length > 0) {
+    leaderboard.forEach((row, i) => {
+      const y = 188 + i * 29;
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${String(i + 1).padStart(2)}. ${row.name}`, cx - 150, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(String(row.score), cx + 150, y);
+    });
+  } else {
+    const msg = { loading: 'Loading...', error: 'Leaderboard unavailable', disabled: 'Leaderboard not set up',
+                  ready: 'No scores yet', idle: '' }[boardStatus];
+    ctx.fillStyle = '#aaa';
+    ctx.fillText(msg, cx, 300);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = '20px sans-serif';
+  ctx.fillText('Press R to restart', cx, 545);
+}
+
 // --- Intro screen ---
 function drawIntro() {
   ctx.fillStyle = 'rgba(0,0,0,0.88)';
@@ -606,7 +959,7 @@ function drawIntro() {
       lines: ['Touching one costs 2 HP. Jump (Space) into it to destroy it safely.',
               'If you leave the newest one alone, the next one spawns sooner.'] },
     { color: '#86efac', title: 'Green blocks — health',
-      lines: ['They spawn over time and restore 2 HP when you touch them.',
+      lines: ['They spawn over time and restore 1 HP when you touch them.',
               'Your HP can never go above 5.'] },
   ];
 
