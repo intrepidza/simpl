@@ -894,7 +894,7 @@ function drawLogo() {
   ctx.textAlign = 'right';
   ctx.fillStyle = '#555';
   ctx.font = '12px monospace';
-  ctx.fillText('build 4', canvas.width - 10, canvas.height - 12);
+  ctx.fillText('build 5', canvas.width - 10, canvas.height - 12);
   ctx.textAlign = 'center';
 
   // Blinking prompt
@@ -1120,6 +1120,31 @@ canvas.addEventListener('pointerdown', e => {
   else if (gameOver && scoreState === 'name') { if (touchUI) promptForName(); }
   else if (gameOver && scoreState === 'board') sendKey('keydown', 'KeyR');
 });
+
+// Fullscreen button. (iPhone Safari has no fullscreen API for web pages: the button is hidden there;
+// "Add to Home Screen" gives a fullscreen app instead.)
+const fsBtn = document.getElementById('fs-btn');
+const fsRoot = document.documentElement;
+const fsRequest = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen;
+const fsExit = document.exitFullscreen || document.webkitExitFullscreen;
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+
+if (!fsRequest) {
+  fsBtn.style.display = 'none';
+} else {
+  fsBtn.addEventListener('click', () => {
+    try {
+      const result = fsElement() ? fsExit.call(document) : fsRequest.call(fsRoot);
+      if (result && result.catch) result.catch(() => { /* refused by the browser: ignore */ });
+    } catch (err) { /* fullscreen not allowed here */ }
+  });
+  const onFsChange = () => {
+    fsBtn.innerHTML = fsElement() ? '&#10005;' : '&#9974;'; // X while fullscreen, expand icon otherwise
+    setTimeout(fitCanvas, 100); // re-fit the canvas to the new screen size
+  };
+  document.addEventListener('fullscreenchange', onFsChange);
+  document.addEventListener('webkitfullscreenchange', onFsChange);
+}
 
 // Scale the canvas to fit the screen, leaving room for the on-screen buttons
 function fitCanvas() {
