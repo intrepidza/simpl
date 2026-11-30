@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>blokr</title>
   <style>
     :root { --b: min(50px, calc((100vh - 60px) / 4.4)); } /* on-screen button size (landscape) */
@@ -46,6 +48,15 @@
     #aim-knob { background: #7a3f3f; } /* aim stick knob is reddish to tell it apart from the move stick */
     .actions .btn { height: var(--b); font-size: 15px; }
 
+    /* Fullscreen toggle (top-right corner; hidden by JS where the browser can't do fullscreen) */
+    #fs-btn {
+      position: fixed; top: 6px; right: 6px; z-index: 10; width: 38px; height: 38px;
+      display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+      background: rgba(42, 42, 51, 0.8); color: #ddd; border: 2px solid #555; border-radius: 10px;
+      font: bold 20px sans-serif; cursor: pointer; touch-action: manipulation;
+    }
+    #fs-btn:active { background: #5a5a78; }
+
     /* Portrait phones: canvas on top, the two pads side by side underneath */
     @media (orientation: portrait) {
       :root { --b: min(72px, calc((50vw - 24px) / 3.2)); }
@@ -74,7 +85,8 @@
       </div>
     </div>
   </div>
+  <div id="fs-btn" title="Fullscreen" role="button" aria-label="Toggle fullscreen">&#9974;</div>
   <p>Move with WASD · Arrow keys to shoot · Space to jump · Shift to sprint (can't shoot while sprinting)</p>
-  <script src="game.js?v=4"></script>
+  <script src="game.js?v=5"></script>
 </body>
 </html>
