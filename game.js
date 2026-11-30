@@ -890,6 +890,13 @@ function drawLogo() {
   ctx.font = '16px monospace';
   ctx.fillText('a tiny top-down block shooter', canvas.width / 2, y0 + 8 * cell + 50);
 
+  // Build stamp: lets you check the phone is running the latest uploaded files (not a cached copy)
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#555';
+  ctx.font = '12px monospace';
+  ctx.fillText('build 4', canvas.width - 10, canvas.height - 12);
+  ctx.textAlign = 'center';
+
   // Blinking prompt
   if (Math.floor(performance.now() / 500) % 2 === 0) {
     ctx.fillStyle = '#f2c14e';
@@ -1009,28 +1016,58 @@ function sendKey(type, code) {
   window.dispatchEvent(new KeyboardEvent(type, { code, key: code }));
 }
 
+// Tracks one finger (or the mouse) pressing on `el`: calls start(point) on press, move(point) while it
+// slides (even outside the element), and end() on release. `point` has clientX/clientY.
+// Fingers use touch events, which every phone browser delivers reliably for drags; mouse/pen use pointer events.
+function trackPress(el, { start, move, end }) {
+  let activeId = null; // touch identifier, or 'mouse' while a mouse/pen press is active
+  const finish = () => {
+    if (activeId === null) return;
+    activeId = null;
+    if (end) end();
+  };
+
+  el.addEventListener('touchstart', e => {
+    e.preventDefault(); // no scrolling/zooming/synthetic mouse events from this touch
+    if (activeId !== null) return;
+    const t = e.changedTouches[0];
+    activeId = t.identifier;
+    start(t);
+  }, { passive: false });
+  el.addEventListener('touchmove', e => {
+    e.preventDefault();
+    for (const t of e.changedTouches) if (t.identifier === activeId && move) move(t);
+  }, { passive: false });
+  const lift = e => {
+    for (const t of e.changedTouches) if (t.identifier === activeId) finish();
+  };
+  el.addEventListener('touchend', lift);
+  el.addEventListener('touchcancel', lift);
+
+  // Mouse / pen (desktop testing); touch pointers are skipped because touch events handle them above
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') return;
+    e.preventDefault();
+    if (activeId !== null) return;
+    activeId = 'mouse';
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
+    start(e);
+  });
+  el.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'touch' && activeId === 'mouse' && move) move(e);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    el.addEventListener(type, e => { if (e.pointerType !== 'touch' && activeId === 'mouse') finish(); });
+  }
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+
 for (const el of document.querySelectorAll('[data-keys]')) {
   const codes = el.dataset.keys.split(',');
-  let pressed = false;
-  const press = e => {
-    e.preventDefault();
-    if (pressed) return;
-    pressed = true;
-    try { el.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ } // keep receiving events if the finger slides off
-    el.classList.add('down');
-    codes.forEach(c => sendKey('keydown', c));
-  };
-  const release = () => {
-    if (!pressed) return;
-    pressed = false;
-    el.classList.remove('down');
-    codes.forEach(c => sendKey('keyup', c));
-  };
-  el.addEventListener('pointerdown', press);
-  el.addEventListener('pointerup', release);
-  el.addEventListener('pointercancel', release);
-  el.addEventListener('lostpointercapture', release);
-  el.addEventListener('contextmenu', e => e.preventDefault());
+  trackPress(el, {
+    start: () => { el.classList.add('down'); codes.forEach(c => sendKey('keydown', c)); },
+    end:   () => { el.classList.remove('down'); codes.forEach(c => sendKey('keyup', c)); },
+  });
 }
 
 // Analog sticks: hold inside the circle and slide in any direction without lifting.
@@ -1039,8 +1076,6 @@ const STICK_DEADZONE = 0.15; // fraction of the radius with no input
 const STICK_FULL = 0.85;     // fraction of the radius at which full length (1) is reached
 
 function makeStick(stickEl, knobEl, target) {
-  let activePointer = null;
-
   function update(e) {
     const r = stickEl.getBoundingClientRect();
     const radius = r.width / 2;
@@ -1061,23 +1096,11 @@ function makeStick(stickEl, knobEl, target) {
   }
 
   function reset() {
-    activePointer = null;
     target.x = 0; target.y = 0;
     knobEl.style.transform = 'translate(-50%, -50%)';
   }
 
-  stickEl.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    if (activePointer !== null) return;
-    activePointer = e.pointerId;
-    try { stickEl.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
-    update(e);
-  });
-  stickEl.addEventListener('pointermove', e => { if (e.pointerId === activePointer) update(e); });
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    stickEl.addEventListener(type, e => { if (e.pointerId === activePointer) reset(); });
-  }
-  stickEl.addEventListener('contextmenu', e => e.preventDefault());
+  trackPress(stickEl, { start: update, move: update, end: reset });
 }
 
 makeStick(document.getElementById('stick'), document.getElementById('knob'), analog);           // move
