@@ -1,6 +1,7 @@
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const TILE = 40;
+const touchUI = window.matchMedia('(pointer: coarse)').matches; // phones/tablets get on-screen buttons
 
 // --- Sound (synthesized with the Web Audio API, no audio files needed) ---
 let audioCtx = null;
@@ -878,7 +879,7 @@ function drawLogo() {
   if (Math.floor(performance.now() / 500) % 2 === 0) {
     ctx.fillStyle = '#f2c14e';
     ctx.font = 'bold 22px monospace';
-    ctx.fillText('Press Enter', canvas.width / 2, canvas.height - 70);
+    ctx.fillText(touchUI ? 'Tap to start' : 'Press Enter', canvas.width / 2, canvas.height - 70);
   }
 }
 
@@ -904,7 +905,7 @@ function drawGameOverScreen() {
     ctx.fillText(playerName + cursor, cx, 289);
     ctx.fillStyle = '#aaa';
     ctx.font = '16px sans-serif';
-    ctx.fillText('Enter to submit  ·  Esc to skip', cx, 345);
+    ctx.fillText(touchUI ? 'Tap anywhere to type your name' : 'Enter to submit  ·  Esc to skip', cx, 345);
     return;
   }
 
@@ -932,7 +933,7 @@ function drawGameOverScreen() {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#fff';
   ctx.font = '20px sans-serif';
-  ctx.fillText('Press R to restart', cx, 545);
+  ctx.fillText(touchUI ? 'Tap to restart' : 'Press R to restart', cx, 545);
 }
 
 // --- Intro screen ---
@@ -948,7 +949,9 @@ function drawIntro() {
 
   ctx.font = '16px sans-serif';
   ctx.fillStyle = '#ccc';
-  ctx.fillText('Move: WASD   ·   Shoot: arrow keys   ·   Jump: Space   ·   Sprint: Shift (no shooting)',
+  ctx.fillText(touchUI
+    ? 'Move: left pad  ·  Shoot: right pad  ·  Jump & Sprint: buttons (no shooting while sprinting)'
+    : 'Move: WASD   ·   Shoot: arrow keys   ·   Jump: Space   ·   Sprint: Shift (no shooting)',
     canvas.width / 2, 100);
 
   const sections = [
@@ -980,8 +983,76 @@ function drawIntro() {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#f2c14e';
   ctx.font = 'bold 22px sans-serif';
-  ctx.fillText('Press Enter to start', canvas.width / 2, canvas.height - 35);
+  ctx.fillText(touchUI ? 'Tap to start' : 'Press Enter to start', canvas.width / 2, canvas.height - 35);
 }
+
+// --- Touch controls: on-screen buttons beside the canvas (see index.html) ---
+// Each button just fires the same keydown/keyup events as the keyboard, so all game logic is reused.
+if (touchUI) document.body.classList.add('touch');
+
+function sendKey(type, code) {
+  window.dispatchEvent(new KeyboardEvent(type, { code, key: code }));
+}
+
+for (const el of document.querySelectorAll('[data-keys]')) {
+  const codes = el.dataset.keys.split(',');
+  let pressed = false;
+  const press = e => {
+    e.preventDefault();
+    if (pressed) return;
+    pressed = true;
+    el.setPointerCapture(e.pointerId); // keep receiving events if the finger slides off the button
+    el.classList.add('down');
+    codes.forEach(c => sendKey('keydown', c));
+  };
+  const release = () => {
+    if (!pressed) return;
+    pressed = false;
+    el.classList.remove('down');
+    codes.forEach(c => sendKey('keyup', c));
+  };
+  el.addEventListener('pointerdown', press);
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('lostpointercapture', release);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+// Tapping the canvas replaces Enter (start screens) and R (restart); the name is typed via a prompt
+function promptForName() {
+  const input = window.prompt('Enter your name for the leaderboard (max 10 characters):', playerName);
+  if (input === null) { handleNameInput({ code: 'Escape', key: 'Escape' }); return; }
+  playerName = input.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, MAX_NAME_LENGTH);
+  handleNameInput({ code: 'Enter', key: 'Enter' });
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (!started) sendKey('keydown', 'Enter');
+  else if (gameOver && scoreState === 'name') { if (touchUI) promptForName(); }
+  else if (gameOver && scoreState === 'board') sendKey('keydown', 'KeyR');
+});
+
+// Scale the canvas to fit the screen, leaving room for the on-screen buttons
+function fitCanvas() {
+  let availW = window.innerWidth - 8;
+  let availH = window.innerHeight - 8;
+  if (touchUI) {
+    if (window.innerHeight > window.innerWidth) {
+      availH -= document.getElementById('pad-right').offsetHeight + 24; // portrait: pads go underneath
+    } else {
+      availW -= document.getElementById('pad-left').offsetWidth + document.getElementById('pad-right').offsetWidth + 32;
+    }
+  } else {
+    availH -= 40; // room for the hint line
+  }
+  const scale = Math.max(0.2, Math.min(availW / canvas.width, availH / canvas.height, touchUI ? 3 : 1));
+  canvas.style.width = Math.floor(canvas.width * scale) + 'px';
+  canvas.style.height = Math.floor(canvas.height * scale) + 'px';
+}
+window.addEventListener('resize', fitCanvas);
+window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 100));
+fitCanvas();
 
 // --- Loop ---
 let last = performance.now();
