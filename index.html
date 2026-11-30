@@ -2,14 +2,88 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Top-Down Game</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>blokr</title>
   <style>
-    body { margin: 0; background: #111; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; color: #aaa; font-family: sans-serif; }
-    canvas { background: #2d4a2b; border: 2px solid #444; }
+    :root { --b: min(50px, calc((100vh - 60px) / 4.4)); } /* on-screen button size (landscape) */
+    html, body { height: 100%; }
+    body {
+      margin: 0; background: #111; color: #aaa; font-family: sans-serif;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 100vh; overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    #wrap { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; }
+    canvas { background: #2d4a2b; border: 2px solid #444; touch-action: none; flex: none; }
+    p { margin: 8px 0 0; }
+
+    /* On-screen controls: only shown on touch devices (JS adds body.touch) */
+    .pad { display: none; flex-direction: column; align-items: center; gap: 10px; touch-action: none; }
+    body.touch .pad { display: flex; }
+    body.touch p { display: none; }
+    #pad-left { order: 1; }
+    canvas { order: 2; }
+    #pad-right { order: 3; }
+
+    .dpad { display: grid; grid-template-columns: repeat(3, var(--b)); grid-template-rows: repeat(3, var(--b)); gap: 6px; }
+    .actions { display: grid; grid-template-columns: repeat(2, calc(var(--b) * 1.5)); gap: 6px; }
+    .btn {
+      display: flex; align-items: center; justify-content: center;
+      background: #2a2a33; color: #ddd; border: 2px solid #555; border-radius: 12px;
+      font: bold 20px sans-serif; touch-action: none; box-sizing: border-box;
+    }
+    .btn.down { background: #5a5a78; border-color: #aaa; }
+    .btn.blank { visibility: hidden; }
+    .actions .btn { height: var(--b); font-size: 15px; }
+
+    /* Portrait phones: canvas on top, the two pads side by side underneath */
+    @media (orientation: portrait) {
+      :root { --b: min(72px, calc((50vw - 24px) / 3.2)); }
+      #wrap { flex-wrap: wrap; align-content: center; }
+      canvas { order: 1; margin: 0 auto; }
+      #pad-left { order: 2; flex: 1 1 40%; }
+      #pad-right { order: 3; flex: 1 1 40%; }
+    }
   </style>
 </head>
 <body>
-  <canvas id="game" width="800" height="600"></canvas>
+  <div id="wrap">
+    <!-- Left pad: move (WASD) -->
+    <div class="pad" id="pad-left">
+      <div class="dpad">
+        <div class="btn" data-keys="KeyW,KeyA">&#9700;</div>
+        <div class="btn" data-keys="KeyW">&#9650;</div>
+        <div class="btn" data-keys="KeyW,KeyD">&#9701;</div>
+        <div class="btn" data-keys="KeyA">&#9664;</div>
+        <div class="btn blank"></div>
+        <div class="btn" data-keys="KeyD">&#9654;</div>
+        <div class="btn" data-keys="KeyS,KeyA">&#9699;</div>
+        <div class="btn" data-keys="KeyS">&#9660;</div>
+        <div class="btn" data-keys="KeyS,KeyD">&#9698;</div>
+      </div>
+    </div>
+
+    <canvas id="game" width="800" height="600"></canvas>
+
+    <!-- Right pad: shoot (arrow keys), plus jump and sprint -->
+    <div class="pad" id="pad-right">
+      <div class="dpad">
+        <div class="btn" data-keys="ArrowUp,ArrowLeft">&#9700;</div>
+        <div class="btn" data-keys="ArrowUp">&#9650;</div>
+        <div class="btn" data-keys="ArrowUp,ArrowRight">&#9701;</div>
+        <div class="btn" data-keys="ArrowLeft">&#9664;</div>
+        <div class="btn blank"></div>
+        <div class="btn" data-keys="ArrowRight">&#9654;</div>
+        <div class="btn" data-keys="ArrowDown,ArrowLeft">&#9699;</div>
+        <div class="btn" data-keys="ArrowDown">&#9660;</div>
+        <div class="btn" data-keys="ArrowDown,ArrowRight">&#9698;</div>
+      </div>
+      <div class="actions">
+        <div class="btn" data-keys="Space">JUMP</div>
+        <div class="btn" data-keys="ShiftLeft">SPRINT</div>
+      </div>
+    </div>
+  </div>
   <p>Move with WASD · Arrow keys to shoot · Space to jump · Shift to sprint (can't shoot while sprinting)</p>
   <script src="game.js"></script>
 </body>
