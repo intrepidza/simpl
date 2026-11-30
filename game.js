@@ -2,6 +2,8 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const TILE = 40;
 const touchUI = window.matchMedia('(pointer: coarse)').matches; // phones/tablets get on-screen buttons
+const analog = { x: 0, y: 0 }; // on-screen movement stick, each axis -1..1 (length 0..1 scales speed)
+const aim = { x: 0, y: 0 };    // on-screen aim stick: while pushed past its deadzone, fire in that direction
 
 // --- Sound (synthesized with the Web Audio API, no audio files needed) ---
 let audioCtx = null;
@@ -205,6 +207,7 @@ const projectiles = [];
 const PROJECTILE_SIZE = 10;
 const PROJECTILE_SPEED = 500; // pixels per second
 
+const FIRING_SPEED_MULT = 0.9;  // movement speed while firing (10% slower)
 const SHOOT_COOLDOWN = 0.25; // seconds between shots while an arrow key is held
 let shootTimer = 0;
 
@@ -596,12 +599,18 @@ function update(dt) {
   if (keys.KeyW) dy -= 1;
   if (keys.KeyS) dy += 1;
 
+  // The on-screen analog stick overrides the keys (its length 0..1 scales the speed)
+  const usingStick = analog.x !== 0 || analog.y !== 0;
+  if (usingStick) { dx = analog.x; dy = analog.y; }
+
   // Arrow keys shoot in their direction (hold to keep firing)
   let sx = 0, sy = 0;
   if (keys.ArrowLeft) sx -= 1;
   if (keys.ArrowRight) sx += 1;
   if (keys.ArrowUp) sy -= 1;
   if (keys.ArrowDown) sy += 1;
+  // The on-screen aim stick overrides the arrow keys and can aim in any direction
+  if (aim.x !== 0 || aim.y !== 0) { sx = aim.x; sy = aim.y; }
   shootTimer = Math.max(0, shootTimer - dt);
   const sprinting = keys.ShiftLeft || keys.ShiftRight;
   if ((sx || sy) && shootTimer <= 0 && !sprinting) {
@@ -610,10 +619,14 @@ function update(dt) {
     shootTimer = SHOOT_COOLDOWN;
   }
 
-  // Normalize so diagonal movement isn't faster
-  if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
+  // Normalize so diagonal key movement isn't faster (the stick is already limited to length 1)
+  if (dx && dy && !usingStick) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
 
-  if (dx || dy) player.facing = { x: dx, y: dy };
+  // Facing is always a unit vector, so the jump distance doesn't depend on how far the stick is pushed
+  if (dx || dy) {
+    const len = Math.hypot(dx, dy);
+    player.facing = { x: dx / len, y: dy / len };
+  }
 
   // Jump: quick burst forward in the facing direction
   let jx = 0, jy = 0;
@@ -626,7 +639,9 @@ function update(dt) {
   }
 
   // Holding Shift gives a 50% speed boost (but disables shooting, see above)
-  const speed = player.speed * (sprinting ? 1.5 : 1);
+  // Holding fire (arrow keys or the aim stick) makes the player 10% slower
+  const firing = (sx || sy) && !sprinting;
+  const speed = player.speed * (sprinting ? 1.5 : 1) * (firing ? FIRING_SPEED_MULT : 1);
 
   const half = player.size / 2;
   player.x = Math.min(canvas.width - half, Math.max(half, player.x + dx * speed * dt + jx));
@@ -950,7 +965,7 @@ function drawIntro() {
   ctx.font = '16px sans-serif';
   ctx.fillStyle = '#ccc';
   ctx.fillText(touchUI
-    ? 'Move: left pad  ·  Shoot: right pad  ·  Jump & Sprint: buttons (no shooting while sprinting)'
+    ? 'Move: left stick  ·  Shoot: right stick  ·  Jump & Sprint: buttons (no shooting while sprinting)'
     : 'Move: WASD   ·   Shoot: arrow keys   ·   Jump: Space   ·   Sprint: Shift (no shooting)',
     canvas.width / 2, 100);
 
@@ -1001,7 +1016,7 @@ for (const el of document.querySelectorAll('[data-keys]')) {
     e.preventDefault();
     if (pressed) return;
     pressed = true;
-    el.setPointerCapture(e.pointerId); // keep receiving events if the finger slides off the button
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ } // keep receiving events if the finger slides off
     el.classList.add('down');
     codes.forEach(c => sendKey('keydown', c));
   };
@@ -1017,6 +1032,56 @@ for (const el of document.querySelectorAll('[data-keys]')) {
   el.addEventListener('lostpointercapture', release);
   el.addEventListener('contextmenu', e => e.preventDefault());
 }
+
+// Analog sticks: hold inside the circle and slide in any direction without lifting.
+// The stick writes its value into `target` ({x, y}): direction from the centre, length 0..1.
+const STICK_DEADZONE = 0.15; // fraction of the radius with no input
+const STICK_FULL = 0.85;     // fraction of the radius at which full length (1) is reached
+
+function makeStick(stickEl, knobEl, target) {
+  let activePointer = null;
+
+  function update(e) {
+    const r = stickEl.getBoundingClientRect();
+    const radius = r.width / 2;
+    const vx = (e.clientX - (r.left + radius)) / radius;
+    const vy = (e.clientY - (r.top + radius)) / radius;
+    const len = Math.hypot(vx, vy);
+    if (len < STICK_DEADZONE) {
+      target.x = 0; target.y = 0;
+    } else {
+      // length ramps from 0 at the deadzone edge to 1 at STICK_FULL
+      const m = Math.min(1, (len - STICK_DEADZONE) / (STICK_FULL - STICK_DEADZONE));
+      target.x = (vx / len) * m;
+      target.y = (vy / len) * m;
+    }
+    // Draw the knob following the finger, kept inside the circle
+    const k = Math.min(1, len) / (len || 1) * radius * 0.58;
+    knobEl.style.transform = `translate(calc(-50% + ${vx * k}px), calc(-50% + ${vy * k}px))`;
+  }
+
+  function reset() {
+    activePointer = null;
+    target.x = 0; target.y = 0;
+    knobEl.style.transform = 'translate(-50%, -50%)';
+  }
+
+  stickEl.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (activePointer !== null) return;
+    activePointer = e.pointerId;
+    try { stickEl.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
+    update(e);
+  });
+  stickEl.addEventListener('pointermove', e => { if (e.pointerId === activePointer) update(e); });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stickEl.addEventListener(type, e => { if (e.pointerId === activePointer) reset(); });
+  }
+  stickEl.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+makeStick(document.getElementById('stick'), document.getElementById('knob'), analog);           // move
+makeStick(document.getElementById('aim-stick'), document.getElementById('aim-knob'), aim);      // shoot
 
 // Tapping the canvas replaces Enter (start screens) and R (restart); the name is typed via a prompt
 function promptForName() {
