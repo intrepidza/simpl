@@ -18,7 +18,7 @@
     p { margin: 8px 0 0; }
 
     /* On-screen controls: only shown on touch devices (JS adds body.touch) */
-    .pad { display: none; flex-direction: column; align-items: center; gap: 10px; touch-action: none; }
+    .pad { display: none; flex-direction: column; align-items: center; gap: 10px; touch-action: none; position: relative; z-index: 2; }
     body.touch .pad { display: flex; }
     body.touch p { display: none; }
     #pad-left { order: 1; }
@@ -75,6 +75,6 @@
     </div>
   </div>
   <p>Move with WASD · Arrow keys to shoot · Space to jump · Shift to sprint (can't shoot while sprinting)</p>
-  <script src="game.js"></script>
+  <script src="game.js?v=4"></script>
 </body>
 </html>
