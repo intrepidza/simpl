@@ -33,7 +33,17 @@
       font: bold 20px sans-serif; touch-action: none; box-sizing: border-box;
     }
     .btn.down { background: #5a5a78; border-color: #aaa; }
-    .btn.blank { visibility: hidden; }
+    .stick {
+      position: relative; width: calc(var(--b) * 3 + 12px); height: calc(var(--b) * 3 + 12px);
+      border-radius: 50%; border: 2px solid #555; box-sizing: border-box;
+      background: radial-gradient(circle, #2a2a33 0%, #1c1c22 100%); touch-action: none;
+    }
+    .knob {
+      position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; border-radius: 50%;
+      background: #5a5a78; border: 2px solid #aaa; box-sizing: border-box; pointer-events: none;
+      transform: translate(-50%, -50%);
+    }
+    #aim-knob { background: #7a3f3f; } /* aim stick knob is reddish to tell it apart from the move stick */
     .actions .btn { height: var(--b); font-size: 15px; }
 
     /* Portrait phones: canvas on top, the two pads side by side underneath */
@@ -48,36 +58,16 @@
 </head>
 <body>
   <div id="wrap">
-    <!-- Left pad: move (WASD) -->
+    <!-- Left pad: analog movement stick (hold and slide in any direction; further = faster) -->
     <div class="pad" id="pad-left">
-      <div class="dpad">
-        <div class="btn" data-keys="KeyW,KeyA">&#9700;</div>
-        <div class="btn" data-keys="KeyW">&#9650;</div>
-        <div class="btn" data-keys="KeyW,KeyD">&#9701;</div>
-        <div class="btn" data-keys="KeyA">&#9664;</div>
-        <div class="btn blank"></div>
-        <div class="btn" data-keys="KeyD">&#9654;</div>
-        <div class="btn" data-keys="KeyS,KeyA">&#9699;</div>
-        <div class="btn" data-keys="KeyS">&#9660;</div>
-        <div class="btn" data-keys="KeyS,KeyD">&#9698;</div>
-      </div>
+      <div class="stick" id="stick"><div class="knob" id="knob"></div></div>
     </div>
 
     <canvas id="game" width="800" height="600"></canvas>
 
-    <!-- Right pad: shoot (arrow keys), plus jump and sprint -->
+    <!-- Right pad: analog aim stick (fires while held, in the direction you push), plus jump and sprint -->
     <div class="pad" id="pad-right">
-      <div class="dpad">
-        <div class="btn" data-keys="ArrowUp,ArrowLeft">&#9700;</div>
-        <div class="btn" data-keys="ArrowUp">&#9650;</div>
-        <div class="btn" data-keys="ArrowUp,ArrowRight">&#9701;</div>
-        <div class="btn" data-keys="ArrowLeft">&#9664;</div>
-        <div class="btn blank"></div>
-        <div class="btn" data-keys="ArrowRight">&#9654;</div>
-        <div class="btn" data-keys="ArrowDown,ArrowLeft">&#9699;</div>
-        <div class="btn" data-keys="ArrowDown">&#9660;</div>
-        <div class="btn" data-keys="ArrowDown,ArrowRight">&#9698;</div>
-      </div>
+      <div class="stick" id="aim-stick"><div class="knob" id="aim-knob"></div></div>
       <div class="actions">
         <div class="btn" data-keys="Space">JUMP</div>
         <div class="btn" data-keys="ShiftLeft">SPRINT</div>
