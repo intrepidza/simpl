@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>blokr</title>
+  <title>containment</title>
   <style>
     :root { --b: min(50px, calc((100vh - 60px) / 4.4)); } /* on-screen button size (landscape) */
     html, body { height: 100%; }
@@ -16,7 +16,11 @@
       -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     }
     #wrap { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; }
-    canvas { background: #2d4a2b; border: 2px solid #444; touch-action: none; flex: none; }
+    body { background: radial-gradient(circle at center, #1b1b2f 0%, #08080f 75%); font-family: monospace; }
+    canvas {
+      background: #2d4a2b; border: 3px solid #67e8f9; border-radius: 6px; touch-action: none; flex: none;
+      box-shadow: 0 0 18px rgba(103, 232, 249, 0.55); image-rendering: pixelated;
+    }
     p { margin: 8px 0 0; }
 
     /* On-screen controls: only shown on touch devices (JS adds body.touch) */
@@ -87,6 +91,6 @@
   </div>
   <div id="fs-btn" title="Fullscreen" role="button" aria-label="Toggle fullscreen">&#9974;</div>
   <p>Move with WASD · Arrow keys or hold left mouse to shoot · Space to jump · Shift to sprint (can't shoot while sprinting)</p>
-  <script src="game.js?v=14"></script>
+  <script src="game.js?v=22"></script>
 </body>
 </html>
