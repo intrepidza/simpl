@@ -3,6 +3,57 @@ const ctx = canvas.getContext('2d');
 const TILE = 40;
 const touchUI = window.matchMedia('(pointer: coarse)').matches; // phones/tablets get on-screen buttons
 const analog = { x: 0, y: 0 }; // on-screen movement stick, each axis -1..1 (length 0..1 scales speed)
+const mouseAim = { down: false, x: 0, y: 0 }; // left button held, and cursor position in game coordinates
+// --- Walls: temporary lines that block movement and shots ---
+const WALL_SPAWN_INTERVAL = 6;  // seconds between new walls
+const WALL_LIFETIME = 5;        // seconds each wall lasts
+const WALL_THICKNESS = 8;
+const walls = [];               // {x, y (centre), w, h, age}
+let wallTimer = WALL_SPAWN_INTERVAL;
+
+// Would a square of side `size` centred at (x, y) overlap a wall?
+function hitsWall(x, y, size) {
+  return walls.some(w => Math.abs(x - w.x) < (size + w.w) / 2 && Math.abs(y - w.y) < (size + w.h) / 2);
+}
+
+function spawnWall() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const horizontal = Math.random() < 0.5;
+    // walls span the whole play area: full width if horizontal, full height if vertical
+    const w = horizontal ? canvas.width : WALL_THICKNESS;
+    const h = horizontal ? WALL_THICKNESS : canvas.height;
+    const wall = { x: w / 2 + Math.random() * (canvas.width - w), y: h / 2 + Math.random() * (canvas.height - h), w, h, age: 0 };
+    // never drop a wall on (or right next to) the player, so they can't get stuck inside one
+    // (a full-length wall can't always avoid every enemy; enemies caught in one just walk out)
+    const clear = Math.abs(player.x - wall.x) > w / 2 + 30 || Math.abs(player.y - wall.y) > h / 2 + 30;
+    if (clear) { walls.push(wall); return; }
+  }
+}
+
+function updateWalls(dt) {
+  for (let i = walls.length - 1; i >= 0; i--) {
+    walls[i].age += dt;
+    if (walls[i].age >= WALL_LIFETIME) walls.splice(i, 1);
+  }
+  wallTimer -= dt;
+  if (wallTimer <= 0) {
+    wallTimer = WALL_SPAWN_INTERVAL;
+    spawnWall();
+  }
+}
+
+// Move the player in small steps so even a jump can't skip through a wall; slides along walls
+function movePlayer(mx, my) {
+  const half = player.size / 2;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(mx), Math.abs(my)) / 4));
+  for (let i = 0; i < steps; i++) {
+    const nx = Math.min(canvas.width - half, Math.max(half, player.x + mx / steps));
+    if (!hitsWall(nx, player.y, player.size)) player.x = nx;
+    const ny = Math.min(canvas.height - half, Math.max(half, player.y + my / steps));
+    if (!hitsWall(player.x, ny, player.size)) player.y = ny;
+  }
+}
+
 const aim = { x: 0, y: 0 };    // on-screen aim stick: while pushed past its deadzone, fire in that direction
 
 // --- Sound (synthesized with the Web Audio API, no audio files needed) ---
@@ -246,16 +297,45 @@ const ORANGE_GROW_TIME = 5;        // seconds to grow from the player's size to 
 
 const PURPLE_SIZE = ORANGE_SIZE * 2; // two orange blocks that touch merge into one of these
 const PURPLE_DAMAGE = 3;
+const ORANGE_TO_PURPLE_TIME = 10; // seconds an orange circle can stay before turning purple
+const FLASH_TIME = 2;             // seconds of flashing before it turns purple
+const PURPLE_TO_BLACK_TIME = 10;  // seconds a purple circle can stay before turning black (white on black)
+const BLACK_GROW_RATE = 4;        // pixels of diameter per second, with no upper limit
+
+// A purple circle that has been around too long
+function isOverdue(o) {
+  return o.purple && o.age >= PURPLE_TO_BLACK_TIME;
+}
+
+function hazardColor(o) {
+  if (isOverdue(o)) return backgroundForHp(hp) === '#000000' ? '#ffffff' : '#000000';
+  // orange flashes white during its last seconds before turning purple
+  const flashing = !o.purple && o.age >= ORANGE_TO_PURPLE_TIME - FLASH_TIME && Math.floor(o.age * 8) % 2 === 0;
+  if (flashing) return '#ffffff';
+  return o.purple ? '#a855f7' : '#f97316';
+}
 
 // Current size of an orange/purple block. Orange starts at the player's size and grows to
 // ORANGE_SIZE; purple starts at the size of the bigger block it merged from and grows to PURPLE_SIZE.
 function orangeSize(o) {
   const grow = Math.min(1, o.age / ORANGE_GROW_TIME);
+  // a purple circle left too long (now black/white) keeps growing until removed
+  if (isOverdue(o)) return PURPLE_SIZE + (o.age - PURPLE_TO_BLACK_TIME) * BLACK_GROW_RATE;
   if (o.purple) return o.startSize + (PURPLE_SIZE - o.startSize) * grow;
   return player.size + (ORANGE_SIZE - player.size) * grow;
 }
 
-// If two orange blocks touch, they merge into one purple block (at the older block's position)
+// Orange and purple hazards are circles (diameter orangeSize).
+// True if one touches the player's square.
+function touchesPlayer(o) {
+  // circle vs square: distance from the circle's centre to the nearest point of the square
+  const half = player.size / 2;
+  const dx = o.x - Math.max(player.x - half, Math.min(o.x, player.x + half));
+  const dy = o.y - Math.max(player.y - half, Math.min(o.y, player.y + half));
+  return Math.hypot(dx, dy) < orangeSize(o) / 2;
+}
+
+// If two orange circles touch, they merge into one purple block (at the older block's position)
 function mergeOrangeBlocks() {
   for (let i = 0; i < orangeBlocks.length; i++) {
     const a = orangeBlocks[i];
@@ -263,7 +343,7 @@ function mergeOrangeBlocks() {
     for (let j = i + 1; j < orangeBlocks.length; j++) {
       const b = orangeBlocks[j];
       if (b.purple) continue;
-      if (overlaps(a.x, a.y, orangeSize(a), b.x, b.y, orangeSize(b))) {
+      if (Math.hypot(a.x - b.x, a.y - b.y) < (orangeSize(a) + orangeSize(b)) / 2) {
         const merged = { x: a.x, y: a.y, age: 0, purple: true, startSize: Math.max(orangeSize(a), orangeSize(b)) };
         if (lastOrange === a || lastOrange === b) lastOrange = merged;
         orangeBlocks[i] = merged;
@@ -367,6 +447,7 @@ let showLogo = true;  // logo screen comes first, then the how-to-play screen
 let started = false;  // stays false until Enter is pressed on the how-to-play screen
 
 function restart() {
+  mouseAim.down = false;
   startMusic();
   scoreState = 'board';
   boardStatus = 'idle';
@@ -390,6 +471,8 @@ function restart() {
   orangeBlocks.length = 0;
   lastOrange = null;
   orangeTimer = ORANGE_FIRST_SPAWN;
+  walls.length = 0;
+  wallTimer = WALL_SPAWN_INTERVAL;
   enemies.length = 0;
   enemies.push(makeEnemy());
 }
@@ -450,8 +533,9 @@ function handleCollisions() {
   // damage on contact (unless invulnerable) and then disappears
   for (let i = orangeBlocks.length - 1; i >= 0; i--) {
     const o = orangeBlocks[i];
-    if (!overlaps(o.x, o.y, orangeSize(o), player.x, player.y, player.size)) continue;
+    if (!touchesPlayer(o)) continue;
     if (jumpedThisFrame) {
+      score += isOverdue(o) ? 3 : o.purple ? 2 : 1; // black/white 3, purple 2, orange 1
       orangeBlocks.splice(i, 1);
       orangeTimer = Math.max(0, orangeTimer - ORANGE_JUMP_REWARD); // next spawn comes sooner
       SFX.orangeBreak();
@@ -472,6 +556,22 @@ function handleCollisions() {
     for (const e of enemies) {
       if (overlaps(e.x, e.y, ENEMY_SIZE, player.x, player.y, player.size)) {
         hp -= ENEMY_CONTACT_DAMAGE;
+        invuln = INVULN_TIME;
+        spawnHitBlocks();
+        SFX.hit();
+        if (hp <= 0) gameOver = true;
+        break;
+      }
+    }
+  }
+
+  // Your own shots hurt you once they've bounced off a wall (1 damage)
+  if (invuln <= 0) {
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      const p = projectiles[i];
+      if (p.bounced && overlaps(p.x, p.y, PROJECTILE_SIZE, player.x, player.y, player.size)) {
+        projectiles.splice(i, 1);
+        hp--;
         invuln = INVULN_TIME;
         spawnHitBlocks();
         SFX.hit();
@@ -510,7 +610,7 @@ function makeEnemy() {
   do {
     x = half + Math.random() * (canvas.width - ENEMY_SIZE);
     y = half + Math.random() * (canvas.height - ENEMY_SIZE);
-  } while (Math.hypot(x - player.x, y - player.y) < 200);
+  } while (Math.hypot(x - player.x, y - player.y) < 200 || hitsWall(x, y, ENEMY_SIZE));
   return {
     x, y,
     dir: randomDirection(),
@@ -538,8 +638,12 @@ function updateEnemies(dt) {
     e.sprinting = sprinting;
 
     const speed = ENEMY_SPEED * (sprinting ? ENEMY_SPRINT_MULT : 1);
-    e.x += e.dir.x * speed * dt;
-    e.y += e.dir.y * speed * dt;
+    // enemies bounce off walls too (unless a wall appeared on top of them: then they walk out)
+    const inWall = hitsWall(e.x, e.y, ENEMY_SIZE);
+    const nx = e.x + e.dir.x * speed * dt;
+    if (!inWall && hitsWall(nx, e.y, ENEMY_SIZE)) e.dir.x *= -1; else e.x = nx;
+    const ny = e.y + e.dir.y * speed * dt;
+    if (!inWall && hitsWall(e.x, ny, ENEMY_SIZE)) e.dir.y *= -1; else e.y = ny;
 
     // Fading ghost blocks while sprinting
     e.trailTimer -= dt;
@@ -576,13 +680,31 @@ function updateEnemies(dt) {
 }
 
 // --- Update ---
-function moveProjectiles(list, dt) {
+function moveProjectiles(list, dt, bounce = false) {
   const r = PROJECTILE_SIZE / 2;
   for (let i = list.length - 1; i >= 0; i--) {
     const p = list[i];
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    if (p.x < -r || p.x > canvas.width + r || p.y < -r || p.y > canvas.height + r) {
+    // advance in small steps so fast shots can't tunnel through a wall
+    const steps = Math.max(1, Math.ceil(Math.hypot(p.vx, p.vy) * dt / 4));
+    let blocked = false;
+    for (let s = 0; s < steps && !blocked; s++) {
+      const nx = p.x + p.vx * dt / steps;
+      const ny = p.y + p.vy * dt / steps;
+      if (!hitsWall(nx, ny, PROJECTILE_SIZE)) {
+        p.x = nx;
+        p.y = ny;
+      } else if (!bounce || hitsWall(p.x, p.y, PROJECTILE_SIZE)) {
+        blocked = true; // doesn't bounce, or a wall appeared on top of it
+      } else {
+        // reflect off whichever side was hit (both, if it clipped a corner)
+        const hitX = hitsWall(nx, p.y, PROJECTILE_SIZE);
+        const hitY = hitsWall(p.x, ny, PROJECTILE_SIZE);
+        if (hitX || !hitY) p.vx *= -1;
+        if (hitY || !hitX) p.vy *= -1;
+        p.bounced = true; // a bounced shot can hurt the player
+      }
+    }
+    if (blocked || p.x < -r || p.x > canvas.width + r || p.y < -r || p.y > canvas.height + r) {
       list.splice(i, 1);
     }
   }
@@ -609,6 +731,8 @@ function update(dt) {
   if (keys.ArrowRight) sx += 1;
   if (keys.ArrowUp) sy -= 1;
   if (keys.ArrowDown) sy += 1;
+  // Holding the left mouse button aims at the cursor (overrides the arrow keys)
+  if (mouseAim.down) { sx = mouseAim.x - player.x; sy = mouseAim.y - player.y; }
   // The on-screen aim stick overrides the arrow keys and can aim in any direction
   if (aim.x !== 0 || aim.y !== 0) { sx = aim.x; sy = aim.y; }
   shootTimer = Math.max(0, shootTimer - dt);
@@ -644,8 +768,8 @@ function update(dt) {
   const speed = player.speed * (sprinting ? 1.5 : 1) * (firing ? FIRING_SPEED_MULT : 1);
 
   const half = player.size / 2;
-  player.x = Math.min(canvas.width - half, Math.max(half, player.x + dx * speed * dt + jx));
-  player.y = Math.min(canvas.height - half, Math.max(half, player.y + dy * speed * dt + jy));
+  updateWalls(dt);
+  movePlayer(dx * speed * dt + jx, dy * speed * dt + jy);
 
   for (let i = hitBlocks.length - 1; i >= 0; i--) {
     hitBlocks[i].age += dt;
@@ -669,7 +793,7 @@ function update(dt) {
   }
 
   // Move projectiles and remove those that leave the canvas
-  moveProjectiles(projectiles, dt);
+  moveProjectiles(projectiles, dt, true); // the player's shots bounce off walls
   updateEnemies(dt);
   for (let i = enemyTrail.length - 1; i >= 0; i--) {
     enemyTrail[i].age += dt;
@@ -685,7 +809,15 @@ function update(dt) {
   }
 
   // Orange blocks grow from the player's size to full size
-  for (const o of orangeBlocks) o.age += dt;
+  for (const o of orangeBlocks) {
+    o.age += dt;
+    // An orange circle left too long turns purple, straight away at the full purple size
+    if (!o.purple && o.age >= ORANGE_TO_PURPLE_TIME) {
+      o.purple = true;
+      o.startSize = PURPLE_SIZE;
+      o.age = 0; // restart the clock: it now counts time spent as a purple circle
+    }
+  }
   mergeOrangeBlocks();
 
   // Spawn an orange block at a random spot (at least 150px from the player)
@@ -764,10 +896,18 @@ function draw() {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   drawGrid();
   for (const o of orangeBlocks) {
-    ctx.fillStyle = o.purple ? '#a855f7' : '#f97316';
+    ctx.fillStyle = hazardColor(o);
     const s = orangeSize(o);
-    ctx.fillRect(o.x - s / 2, o.y - s / 2, s, s);
+    // orange fades in from fully transparent to solid while it grows; purple is always solid
+    ctx.globalAlpha = o.purple ? 1 : Math.min(1, o.age / ORANGE_GROW_TIME);
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, s / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
   }
+
+  ctx.fillStyle = '#d1d5db';
+  for (const w of walls) ctx.fillRect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h);
 
   ctx.fillStyle = '#86efac';
   for (const h of healthPickups) {
@@ -894,7 +1034,7 @@ function drawLogo() {
   ctx.textAlign = 'right';
   ctx.fillStyle = '#555';
   ctx.font = '12px monospace';
-  ctx.fillText('build 5', canvas.width - 10, canvas.height - 12);
+  ctx.fillText('build 14', canvas.width - 10, canvas.height - 12);
   ctx.textAlign = 'center';
 
   // Blinking prompt
@@ -973,14 +1113,14 @@ function drawIntro() {
   ctx.fillStyle = '#ccc';
   ctx.fillText(touchUI
     ? 'Move: left stick  ·  Shoot: right stick  ·  Jump & Sprint: buttons (no shooting while sprinting)'
-    : 'Move: WASD   ·   Shoot: arrow keys   ·   Jump: Space   ·   Sprint: Shift (no shooting)',
+    : 'Move: WASD  ·  Shoot: arrows or mouse  ·  Jump: Space  ·  Sprint: Shift (no shooting)',
     canvas.width / 2, 100);
 
   const sections = [
     { color: '#dc2626', title: 'Red blocks — kill them!',
       lines: ['They keep spawning, shooting at you and sprinting.',
               'Shoot them down or they will accumulate and overwhelm you.'] },
-    { color: '#f97316', title: 'Orange blocks — jump through them!',
+    { color: '#f97316', round: true, title: 'Orange circles — jump through them!',
       lines: ['Touching one costs 2 HP. Jump (Space) into it to destroy it safely.',
               'If you leave the newest one alone, the next one spawns sooner.'] },
     { color: '#86efac', title: 'Green blocks — health',
@@ -991,7 +1131,13 @@ function drawIntro() {
   let y = 165;
   for (const s of sections) {
     ctx.fillStyle = s.color;
-    ctx.fillRect(110, y - 12, 24, 24);
+    if (s.round) {
+      ctx.beginPath();
+      ctx.arc(122, y, 12, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(110, y - 12, 24, 24);
+    }
     ctx.textAlign = 'left';
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 20px sans-serif';
@@ -1114,8 +1260,24 @@ function promptForName() {
   handleNameInput({ code: 'Enter', key: 'Enter' });
 }
 
+// Mouse shooting: hold the left button to fire toward the cursor
+function trackMouse(e) {
+  const r = canvas.getBoundingClientRect();
+  // convert from screen pixels to game coordinates (the canvas may be scaled and has a border)
+  mouseAim.x = (e.clientX - r.left - canvas.clientLeft) * canvas.width / canvas.clientWidth;
+  mouseAim.y = (e.clientY - r.top - canvas.clientTop) * canvas.height / canvas.clientHeight;
+}
+window.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') trackMouse(e); });
+window.addEventListener('pointerup', e => { if (e.pointerType === 'mouse' && e.button === 0) mouseAim.down = false; });
+window.addEventListener('blur', () => { mouseAim.down = false; });
+
 canvas.addEventListener('pointerdown', e => {
   e.preventDefault();
+  // Only a click made during play starts firing (not the clicks that leave the start screens)
+  if (e.pointerType === 'mouse' && e.button === 0 && started && !gameOver) {
+    trackMouse(e);
+    mouseAim.down = true;
+  }
   if (!started) sendKey('keydown', 'Enter');
   else if (gameOver && scoreState === 'name') { if (touchUI) promptForName(); }
   else if (gameOver && scoreState === 'board') sendKey('keydown', 'KeyR');
