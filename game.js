@@ -307,6 +307,55 @@ function isOverdue(o) {
   return o.purple && o.age >= PURPLE_TO_BLACK_TIME;
 }
 
+// Continuous drone while a black/white circle exists: starts low, rises as the largest one grows
+const DRONE_BASE_FREQ = 50;   // Hz when it has just turned black
+const DRONE_FREQ_PER_PX = 0.8; // Hz added per pixel of growth
+const DRONE_MAX_FREQ = 200;
+const DRONE_BASE_VOLUME = 0.006;     // barely there when it has just turned black
+const DRONE_VOLUME_PER_PX = 0.00035; // volume added per pixel of growth (4px/s, so about 21s to reach the cap)
+const DRONE_MAX_VOLUME = 0.035;
+let drone = null; // { oscs, gain } while sounding
+
+function stopDrone() {
+  if (!drone) return;
+  const t = audioCtx.currentTime;
+  drone.gain.gain.setTargetAtTime(0, t, 0.05); // quick fade to avoid a click
+  drone.oscs.forEach(o => o.stop(t + 0.3));
+  drone = null;
+}
+
+// Called every frame (also on game over / mute, so the drone is switched off then)
+function updateDrone() {
+  let biggest = 0;
+  if (started && !gameOver && !muted) {
+    for (const o of orangeBlocks) if (isOverdue(o)) biggest = Math.max(biggest, orangeSize(o));
+  }
+  if (!biggest) { stopDrone(); return; }
+  const ac = getAudio();
+  if (!ac) return;
+  const freq = Math.min(DRONE_MAX_FREQ, DRONE_BASE_FREQ + (biggest - PURPLE_SIZE) * DRONE_FREQ_PER_PX);
+  if (!drone) {
+    const gain = ac.createGain();
+    gain.gain.value = 0;
+    gain.connect(ac.destination);
+    // two slightly detuned oscillators give a throbbing drone
+    const oscs = [1, 1.015].map(detune => {
+      const osc = ac.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = freq * detune;
+      osc.connect(gain);
+      osc.start();
+      return osc;
+    });
+    drone = { oscs, gain };
+  }
+  const volume = Math.min(DRONE_MAX_VOLUME, DRONE_BASE_VOLUME + (biggest - PURPLE_SIZE) * DRONE_VOLUME_PER_PX);
+  drone.gain.gain.setTargetAtTime(volume, ac.currentTime, 0.2);
+  drone.oscs.forEach((osc, i) =>osc.frequency.setTargetAtTime(freq * (i ? 1.015 : 1), ac.currentTime, 0.1));
+}
+// the game loop pauses in a hidden tab, so silence the drone there
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopDrone(); });
+
 function hazardColor(o) {
   if (isOverdue(o)) return backgroundForHp(hp) === '#000000' ? '#ffffff' : '#000000';
   // orange flashes white during its last seconds before turning purple
@@ -891,6 +940,57 @@ function backgroundForHp(value) {
   return HP_BACKGROUNDS[Math.max(1, Math.min(MAX_HP, value))];
 }
 
+// --- Arcade styling helpers (kept cheap: plain rectangles, plus one pre-rendered overlay) ---
+// A bevelled "pixel" block: light top/left edge, dark bottom/right edge
+function drawBlock(x, y, size, color) {
+  const l = x - size / 2, t = y - size / 2;
+  const b = Math.max(2, Math.round(size / 8));
+  ctx.fillStyle = color;
+  ctx.fillRect(l, t, size, size);
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.fillRect(l, t, size, b);
+  ctx.fillRect(l, t + b, b, size - b);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(l + b, t + size - b, size - b, b);
+  ctx.fillRect(l + size - b, t + b, b, size - 2 * b);
+}
+
+// CRT look: faint scanlines and darkened corners, rendered once and stamped over each frame
+const crtOverlay = document.createElement('canvas');
+crtOverlay.width = canvas.width;
+crtOverlay.height = canvas.height;
+{
+  const c = crtOverlay.getContext('2d');
+  c.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let y = 0; y < canvas.height; y += 4) c.fillRect(0, y, canvas.width, 2);
+  const g = c.createRadialGradient(400, 300, 220, 400, 300, 520);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.45)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, canvas.width, canvas.height);
+}
+
+// Pixel-art heart used for the HP display
+const HEART = ['.##.##.', '#######', '#######', '.#####.', '..###..', '...#...'];
+function drawHeart(x, y, color) {
+  ctx.fillStyle = color;
+  HEART.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++) if (row[c] === '#') ctx.fillRect(x + c * 3, y + r * 3, 3, 3);
+  });
+}
+
+function drawHud() {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; // dark plates keep the HUD readable on every background
+  ctx.fillRect(8, 8, MAX_HP * 26 + 8, 28);
+  ctx.fillRect(canvas.width - 158, 8, 150, 28);
+  for (let i = 0; i < MAX_HP; i++) drawHeart(15 + i * 26, 13, i < hp ? '#ff4d6d' : '#4b4b57');
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 18px monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`SCORE ${String(score).padStart(5, '0')}`, canvas.width - 18, 23);
+}
+
 function draw() {
   ctx.fillStyle = backgroundForHp(hp);
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -903,15 +1003,25 @@ function draw() {
     ctx.beginPath();
     ctx.arc(o.x, o.y, s / 2, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)'; // bright rim (fades with the circle)
+    ctx.lineWidth = 3;
+    ctx.stroke();
     ctx.globalAlpha = 1;
   }
 
-  ctx.fillStyle = '#d1d5db';
-  for (const w of walls) ctx.fillRect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h);
+  for (const w of walls) {
+    // glowing barrier: soft cyan halo around a white core
+    ctx.fillStyle = 'rgba(103,232,249,0.35)';
+    ctx.fillRect(w.x - w.w / 2 - 3, w.y - w.h / 2 - 3, w.w + 6, w.h + 6);
+    ctx.fillStyle = '#e0fbff';
+    ctx.fillRect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h);
+  }
 
-  ctx.fillStyle = '#86efac';
   for (const h of healthPickups) {
-    ctx.fillRect(h.x - HEALTH_SIZE / 2, h.y - HEALTH_SIZE / 2, HEALTH_SIZE, HEALTH_SIZE);
+    drawBlock(h.x, h.y, HEALTH_SIZE, '#4ade80');
+    ctx.fillStyle = '#fff'; // medic cross
+    ctx.fillRect(h.x - 2, h.y - 6, 4, 12);
+    ctx.fillRect(h.x - 6, h.y - 2, 12, 4);
   }
 
   // Fading ghost blocks behind the player
@@ -939,10 +1049,14 @@ function draw() {
   // Blink while invulnerable after a hit
   if (invuln <= 0 || Math.floor(invuln * 12) % 2 === 0) {
     // Light blue while jumping / holding Space, yellow while sprinting
-    ctx.fillStyle = (player.jump || keys.Space) ? '#93c5fd'
+    drawBlock(player.x, player.y, player.size, (player.jump || keys.Space) ? '#93c5fd'
       : (keys.ShiftLeft || keys.ShiftRight) ? '#f2c14e'
-      : player.color;
-    ctx.fillRect(player.x - player.size / 2, player.y - player.size / 2, player.size, player.size);
+      : player.color);
+    // eyes look the way the player is facing
+    ctx.fillStyle = '#0b0b10';
+    const fx = player.facing.x * 3, fy = player.facing.y * 3;
+    ctx.fillRect(player.x - 7 + fx, player.y - 4 + fy, 4, 6);
+    ctx.fillRect(player.x + 3 + fx, player.y - 4 + fy, 4, 6);
   }
 
   ctx.fillStyle = '#93c5fd';
@@ -957,7 +1071,12 @@ function draw() {
   }
   ctx.globalAlpha = 1;
   for (const e of enemies) {
-    ctx.fillRect(e.x - ENEMY_SIZE / 2, e.y - ENEMY_SIZE / 2, ENEMY_SIZE, ENEMY_SIZE);
+    drawBlock(e.x, e.y, ENEMY_SIZE, '#dc2626');
+    ctx.fillStyle = '#ffe066'; // angry slanted eyes
+    ctx.fillRect(e.x - 8, e.y - 6, 4, 3);
+    ctx.fillRect(e.x - 5, e.y - 3, 3, 3);
+    ctx.fillRect(e.x + 4, e.y - 6, 4, 3);
+    ctx.fillRect(e.x + 2, e.y - 3, 3, 3);
   }
 
   ctx.fillStyle = '#f87171';
@@ -965,12 +1084,8 @@ function draw() {
     ctx.fillRect(p.x - PROJECTILE_SIZE / 2, p.y - PROJECTILE_SIZE / 2, PROJECTILE_SIZE, PROJECTILE_SIZE);
   }
 
-  // HUD
-  ctx.fillStyle = '#fff';
-  ctx.font = '16px sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillText(`HP: ${hp}/${MAX_HP}   Score: ${score}`, 10, 10);
+  ctx.drawImage(crtOverlay, 0, 0);
+  drawHud();
 
   if (gameOver) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -984,17 +1099,21 @@ function draw() {
   if (!started) {
     if (showLogo) drawLogo();
     else drawIntro();
+    ctx.drawImage(crtOverlay, 0, 0);
   }
 }
 
 // --- Logo screen ---
 // 5-wide pixel font: 8 rows (2 for ascenders, 5 x-height, 1 for descenders)
 const LOGO_GLYPHS = {
-  b: ['#....', '#....', '####.', '#...#', '#...#', '#...#', '####.', '.....'],
+  c: ['.....', '.....', '.####', '#....', '#....', '#....', '.####', '.....'],
   o: ['.....', '.....', '.###.', '#...#', '#...#', '#...#', '.###.', '.....'],
-  k: ['#....', '#....', '#..#.', '#.#..', '##...', '#.#..', '#..#.', '.....'],
-  r: ['.....', '.....', '#.##.', '##..#', '#....', '#....', '#....', '.....'],
-  l: ['.##..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.', '.....'],
+  n: ['.....', '.....', '####.', '#...#', '#...#', '#...#', '#...#', '.....'],
+  t: ['.....', '.#...', '####.', '.#...', '.#...', '.#..#', '..##.', '.....'],
+  a: ['.....', '.....', '.###.', '....#', '.####', '#...#', '.####', '.....'],
+  i: ['..#..', '.....', '.##..', '..#..', '..#..', '..#..', '.###.', '.....'],
+  m: ['.....', '.....', '##.#.', '#.#.#', '#.#.#', '#.#.#', '#.#.#', '.....'],
+  e: ['.....', '.....', '.###.', '#...#', '#####', '#....', '.####', '.....'],
 };
 const LOGO_COLORS = ['#3b82f6', '#f2c14e', '#dc2626', '#f97316', '#86efac'];
 
@@ -1002,8 +1121,8 @@ function drawLogo() {
   ctx.fillStyle = '#0b0b10';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const word = 'blokr';
-  const cell = 14;
+  const word = 'containment';
+  const cell = 11;
   const letterW = 5 * cell, gap = cell;
   const totalW = word.length * letterW + (word.length - 1) * gap;
   const x0 = Math.round((canvas.width - totalW) / 2);
@@ -1034,7 +1153,7 @@ function drawLogo() {
   ctx.textAlign = 'right';
   ctx.fillStyle = '#555';
   ctx.font = '12px monospace';
-  ctx.fillText('build 14', canvas.width - 10, canvas.height - 12);
+  ctx.fillText('build 22', canvas.width - 10, canvas.height - 12);
   ctx.textAlign = 'center';
 
   // Blinking prompt
@@ -1051,8 +1170,10 @@ function drawGameOverScreen() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold 44px sans-serif';
-  ctx.fillText('Game Over', cx, 60);
+  ctx.font = 'bold 48px monospace';
+  ctx.fillStyle = '#ff4d6d';
+  ctx.fillText('GAME OVER', cx, 60);
+  ctx.fillStyle = '#fff';
   ctx.font = '20px sans-serif';
   ctx.fillText(`Score: ${score}`, cx, 105);
 
@@ -1106,52 +1227,73 @@ function drawIntro() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText('How to play', canvas.width / 2, 55);
+  ctx.font = 'bold 30px monospace';
+  ctx.fillStyle = '#ffe066';
+  ctx.fillText('HOW TO PLAY', canvas.width / 2, 30);
 
-  ctx.font = '16px sans-serif';
+  ctx.font = '15px sans-serif';
   ctx.fillStyle = '#ccc';
   ctx.fillText(touchUI
     ? 'Move: left stick  ·  Shoot: right stick  ·  Jump & Sprint: buttons (no shooting while sprinting)'
     : 'Move: WASD  ·  Shoot: arrows or mouse  ·  Jump: Space  ·  Sprint: Shift (no shooting)',
-    canvas.width / 2, 100);
+    canvas.width / 2, 66);
 
+  // icon: draws a small example of the obstacle, centred at (55, y)
   const sections = [
-    { color: '#dc2626', title: 'Red blocks — kill them!',
-      lines: ['They keep spawning, shooting at you and sprinting.',
-              'Shoot them down or they will accumulate and overwhelm you.'] },
-    { color: '#f97316', round: true, title: 'Orange circles — jump through them!',
-      lines: ['Touching one costs 2 HP. Jump (Space) into it to destroy it safely.',
-              'If you leave the newest one alone, the next one spawns sooner.'] },
-    { color: '#86efac', title: 'Green blocks — health',
-      lines: ['They spawn over time and restore 1 HP when you touch them.',
-              'Your HP can never go above 5.'] },
+    { icon: y => drawSquareIcon('#dc2626', y, 28), title: 'Red enemies (1 point)',
+      lines: ['Shoot them or they pile up. They spawn, shoot and sprint.',
+              'Their shots, or touching them, cost 1 HP.'] },
+    { icon: y => drawCircleIcon('#f97316', y, 18), title: 'Orange circles (1 point)',
+      lines: ['Jump into one to destroy it. Touching it otherwise costs 2 HP. They fade in and grow.',
+              'Two that touch merge into purple. After 10s one flashes and turns purple.'] },
+    { icon: y => drawCircleIcon('#a855f7', y, 24), title: 'Purple circles (2 points)',
+      lines: ['Bigger, and costs 3 HP. Jump into it to destroy it.',
+              'After 10s it turns black.'] },
+    { icon: y => drawCircleIcon('#000000', y, 28, '#ffffff'), title: 'Black circles (3 points)',
+      lines: ['Costs 3 HP and keeps growing until you jump into it.',
+              'It shows as white when the background is black (1 HP).'] },
+    { icon: y => { ctx.fillStyle = '#d1d5db'; ctx.fillRect(25, y - 4, 60, 8); }, title: 'Impassable lines',
+      lines: ['Appear for 5s across the whole screen. You cannot cross them, even by jumping.',
+              'Your shots bounce off, and a bounced shot costs you 1 HP.'] },
+    { icon: y => drawSquareIcon('#86efac', y, 20), title: 'Green blocks (health)',
+      lines: ['Restore 1 HP, up to a maximum of 5.',
+              'The background colour shows how much HP you have left.'] },
   ];
 
-  let y = 165;
+  let y = 108;
   for (const s of sections) {
-    ctx.fillStyle = s.color;
-    if (s.round) {
-      ctx.beginPath();
-      ctx.arc(122, y, 12, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillRect(110, y - 12, 24, 24);
-    }
+    s.icon(y + 12);
     ctx.textAlign = 'left';
     ctx.fillStyle = '#fff';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText(s.title, 155, y);
-    ctx.font = '16px sans-serif';
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText(s.title, 105, y - 6);
+    ctx.font = '14px sans-serif';
     ctx.fillStyle = '#ccc';
-    s.lines.forEach((line, i) => ctx.fillText(line, 155, y + 30 + i * 22));
-    y += 125;
+    s.lines.forEach((line, i) => ctx.fillText(line, 105, y + 16 + i * 19));
+    y += 74;
   }
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#f2c14e';
   ctx.font = 'bold 22px sans-serif';
-  ctx.fillText(touchUI ? 'Tap to start' : 'Press Enter to start', canvas.width / 2, canvas.height - 35);
+  ctx.fillText(touchUI ? 'Tap to start' : 'Press Enter to start', canvas.width / 2, canvas.height - 25);
+}
+
+function drawSquareIcon(color, y, size) {
+  ctx.fillStyle = color;
+  ctx.fillRect(55 - size / 2, y - size / 2, size, size);
+}
+
+function drawCircleIcon(color, y, radius, outline) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(55, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  if (outline) { // so a black circle shows up on the dark screen
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
 }
 
 // --- Touch controls: on-screen buttons beside the canvas (see index.html) ---
@@ -1335,6 +1477,7 @@ function loop(now) {
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
   update(dt);
+  updateDrone();
   draw();
   requestAnimationFrame(loop);
 }
