@@ -240,8 +240,15 @@ const JUMP_DURATION = 0.12;            // seconds
 const JUMP_MARKER_LIFETIME = 0.5; // seconds the block left behind stays
 const jumpMarkers = [];
 
+// Jumps are limited: up to MAX_JUMPS stored, one comes back every JUMP_REGEN_TIME seconds
+const MAX_JUMPS = 3;
+const JUMP_REGEN_TIME = 2;
+let jumpCharges = MAX_JUMPS;
+let jumpRegenTimer = 0;
+
 function startJump() {
-  if (player.jump || gameOver || !started) return;
+  if (player.jump || gameOver || !started || jumpCharges <= 0) return;
+  jumpCharges--;
   jumpMarkers.push({ x: player.x, y: player.y, age: 0 });
   SFX.jump();
   player.jump = { dx: player.facing.x, dy: player.facing.y, remaining: JUMP_DISTANCE };
@@ -300,7 +307,7 @@ const PURPLE_DAMAGE = 3;
 const ORANGE_TO_PURPLE_TIME = 10; // seconds an orange circle can stay before turning purple
 const FLASH_TIME = 2;             // seconds of flashing before it turns purple
 const PURPLE_TO_BLACK_TIME = 10;  // seconds a purple circle can stay before turning black (white on black)
-const BLACK_GROW_RATE = 4;        // pixels of diameter per second, with no upper limit
+const BLACK_GROW_RATE = 8;       // pixels of diameter per second, with no upper limit
 
 // A purple circle that has been around too long
 function isOverdue(o) {
@@ -312,7 +319,7 @@ const DRONE_BASE_FREQ = 50;   // Hz when it has just turned black
 const DRONE_FREQ_PER_PX = 0.8; // Hz added per pixel of growth
 const DRONE_MAX_FREQ = 200;
 const DRONE_BASE_VOLUME = 0.006;     // barely there when it has just turned black
-const DRONE_VOLUME_PER_PX = 0.00035; // volume added per pixel of growth (4px/s, so about 21s to reach the cap)
+const DRONE_VOLUME_PER_PX = 0.00035; // volume added per pixel of growth (8px/s, so about 10s to reach the cap)
 const DRONE_MAX_VOLUME = 0.035;
 let drone = null; // { oscs, gain } while sounding
 
@@ -496,6 +503,8 @@ let showLogo = true;  // logo screen comes first, then the how-to-play screen
 let started = false;  // stays false until Enter is pressed on the how-to-play screen
 
 function restart() {
+  jumpCharges = MAX_JUMPS;
+  jumpRegenTimer = 0;
   mouseAim.down = false;
   startMusic();
   scoreState = 'board';
@@ -764,6 +773,17 @@ function update(dt) {
   invuln = Math.max(0, invuln - dt);
   jumpedThisFrame = !!player.jump; // still counts on the dash's final frame
 
+  // Regenerate one jump every JUMP_REGEN_TIME seconds while below the cap
+  if (jumpCharges < MAX_JUMPS) {
+    jumpRegenTimer += dt;
+    if (jumpRegenTimer >= JUMP_REGEN_TIME) {
+      jumpRegenTimer -= JUMP_REGEN_TIME;
+      jumpCharges++;
+    }
+  } else {
+    jumpRegenTimer = 0;
+  }
+
   let dx = 0, dy = 0;
   if (keys.KeyA) dx -= 1;
   if (keys.KeyD) dx += 1;
@@ -984,6 +1004,16 @@ function drawHud() {
   ctx.fillRect(8, 8, MAX_HP * 26 + 8, 28);
   ctx.fillRect(canvas.width - 158, 8, 150, 28);
   for (let i = 0; i < MAX_HP; i++) drawHeart(15 + i * 26, 13, i < hp ? '#ff4d6d' : '#4b4b57');
+  // Jump charges under the hearts; the next one fills up as it regenerates
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(8, 40, MAX_JUMPS * 26 + 8, 16);
+  for (let i = 0; i < MAX_JUMPS; i++) {
+    const fill = i < jumpCharges ? 1 : i === jumpCharges ? jumpRegenTimer / JUMP_REGEN_TIME : 0;
+    ctx.fillStyle = '#4b4b57';
+    ctx.fillRect(15 + i * 26, 44, 21, 8);
+    ctx.fillStyle = i < jumpCharges ? '#67e8f9' : '#2f7f8c';
+    ctx.fillRect(15 + i * 26, 44, 21 * fill, 8);
+  }
   ctx.fillStyle = '#ffe066';
   ctx.font = 'bold 18px monospace';
   ctx.textAlign = 'right';
@@ -1153,7 +1183,7 @@ function drawLogo() {
   ctx.textAlign = 'right';
   ctx.fillStyle = '#555';
   ctx.font = '12px monospace';
-  ctx.fillText('build 22', canvas.width - 10, canvas.height - 12);
+  ctx.fillText('build 23', canvas.width - 10, canvas.height - 12);
   ctx.textAlign = 'center';
 
   // Blinking prompt
@@ -1234,8 +1264,8 @@ function drawIntro() {
   ctx.font = '15px sans-serif';
   ctx.fillStyle = '#ccc';
   ctx.fillText(touchUI
-    ? 'Move: left stick  ·  Shoot: right stick  ·  Jump & Sprint: buttons (no shooting while sprinting)'
-    : 'Move: WASD  ·  Shoot: arrows or mouse  ·  Jump: Space  ·  Sprint: Shift (no shooting)',
+    ? 'Move: left stick  ·  Shoot: right stick  ·  Jump (3, +1 per 2s) & Sprint: buttons'
+    : 'Move: WASD  ·  Shoot: arrows or mouse  ·  Jump: Space (3, +1 per 2s)  ·  Sprint: Shift (no shooting)',
     canvas.width / 2, 66);
 
   // icon: draws a small example of the obstacle, centred at (55, y)
